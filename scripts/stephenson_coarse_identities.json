@@ -1,0 +1,8 @@
+{
+  "CD4_T": "T_cell",
+  "CD8_T": "T_cell",
+  "Unconv_T": "T_cell",
+  "NK": "NK",
+  "B_lineage": "B_lineage",
+  "Myeloid": "Myeloid"
+}

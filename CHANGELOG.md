@@ -1,0 +1,9 @@
+# Changelog
+
+## 0.9.0
+
+### Highlights
+- **Variance decomposition & Empirical-Bayes shrinkage**: exact finite-sample noise-corrected variance decomposition (`observed = composition + activity + interaction + delta`), within-stratum Dirichlet–Multinomial and Gaussian–Gaussian EB BLUP shrinkage (`rare_identity_strategy="shrink"`, `posterior=True`) with available-case unsupervised discovery, `eb_delta_attenuation` reliability diagnostics, exact EB-shrunk `comp_term`/`act_term` donor coordinates, all-component leave-one-donor/subject-out jackknife CIs, EB-aware batch-stratified sensitivity, strict out-of-fold cross-fitting, and batch/subject-blocked permutation tests.
+- **Contrasts**: covariate-adjusted DerSimonian–Laird WLS and 1-random-intercept Woodbury GLS `(1|donor)` with closed-form Satterthwaite degrees of freedom, zero-fill-free Shapley and descriptive Kitagawa–Oaxaca 3-way splits (`direct_ref`, `indirect_ref`, `interaction_shift`) plus exact `bulk_shift = total + pairing_cov_shift` closure, continuous exposure slopes, and vectorized marginal-null Rademacher/Webb wild-cluster bootstrap inference.
+- **Bilinear co-variation decomposition**: polarized covariance decomposition (`C`, `A_intra`, `A_inter`, `I`, `Delta`) with within-identity log-library depth adjustment on raw counts, SNR/PSD-safe correlations (`|r_obs| <= 1`), `max_features=250` memory guard, exact identity attribution (`top_intra_identity`, `top_inter_pair`), subject-clustered and covariance-pooled batch jackknife SEs, null-centered `r_Delta` tests, BH FDR, differential co-variation, edge-list DataFrame input, and CLI `braidlet coexpression`.
+- **Baselines, adapters & plotting**: pseudobulk DE (`use_raw=True` supported), CLR + Wilcoxon differential abundance, external adapters for `dreamlet`, `PyDESeq2`, `crumblr`, `scCODA`, `Milo`, `miloDE`, and `LEMUR`, and optional headless matplotlib figures (`braidlet.pl`).

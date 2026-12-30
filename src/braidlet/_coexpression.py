@@ -1,0 +1,1433 @@
+"""Bilinear co-expression & GRN decomposition: Cov_obs(Y_g, Y_h) = C + A + I + Delta.
+
+Extends braidlet's exact finite-sample variance identity by polarization to pairwise
+gene-gene, TF-target, or regulon-regulon co-expression:
+
+    Cov_obs(Y_g, Y_h) = C_gh + A_gh + I_gh + Delta_gh
+    A_gh              = A_intra_gh + A_inter_gh
+    r_obs(g, h)       = r_C + r_A + r_I + r_Delta
+
+where:
+- ``C_gh``       is compositional Simpson's-paradox co-expression induced by cell-type
+                 abundance variation across donors.
+- ``A_intra_gh`` is true within-same-lineage regulatory co-expression (GRN wiring),
+                 additively attributed across individual identities ``top_intra_identity``.
+- ``A_inter_gh`` is cross-lineage donor co-regulation (paracrine / systemic niche),
+                 additively attributed across identity pairs ``top_inter_pair``.
+- ``I_gh``       is independent composition-activity interaction covariance.
+- ``Delta_gh``   is abundance-coexpression pairing (amplification / buffering).
+
+Inference provides full-matrix donor/subject-clustered jackknife SEs, Student-t
+p-values, and Benjamini-Hochberg FDR across all pairs and across differential
+co-expression contrasts, plus optional batch-blocked/subject-clustered permutations.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy import sparse
+from scipy.stats import t as student_t
+
+from ._core import bh_fdr, check_finite_matrix, check_raw_counts, resolve_matrix
+from .analysis import _eb_shrink_stratum
+from .stats import fraction_covariance
+from .uncertainty import _build_perm_blocks, _draw_permutation
+
+_PAIR_COL_CANDIDATES = (
+    ("source", "target"),
+    ("ligand", "receptor"),
+    ("tf", "target"),
+    ("feature_a", "feature_b"),
+    ("gene_a", "gene_b"),
+    ("from", "to"),
+)
+
+
+@dataclass
+class Coexpression:
+    """Result container for bilinear co-expression / GRN decomposition."""
+
+    pairs: pd.DataFrame
+    matrices: dict[str, dict[str, pd.DataFrame]]
+    features: list[str]
+    diagnostics: dict = field(default_factory=dict)
+    differential: pd.DataFrame | None = None
+
+    def summary(self) -> pd.DataFrame:
+        """Per-stratum summary of strong edges and compositional vs regulatory share."""
+        if self.pairs.empty:
+            return pd.DataFrame(
+                columns=[
+                    "stratum",
+                    "n_donors",
+                    "n_pairs",
+                    "n_strong",
+                    "n_compositional",
+                    "n_regulatory",
+                    "n_coupled_mixed",
+                    "compositional_frac",
+                    "regulatory_frac",
+                ]
+            )
+        rows = []
+        for strat, grp in self.pairs.groupby("stratum", sort=False):
+            strong = grp[grp["regime"] != "weak"]
+            n_s = len(strong)
+            n_c = int((strong["regime"] == "compositional").sum())
+            n_r = int((strong["regime"] == "regulatory").sum())
+            n_m = int((strong["regime"] == "coupled_mixed").sum())
+            rows.append(
+                {
+                    "stratum": strat,
+                    "n_donors": int(grp["n_donors"].iloc[0]),
+                    "n_pairs": len(grp),
+                    "n_strong": n_s,
+                    "n_compositional": n_c,
+                    "n_regulatory": n_r,
+                    "n_coupled_mixed": n_m,
+                    "compositional_frac": n_c / n_s if n_s > 0 else np.nan,
+                    "regulatory_frac": n_r / n_s if n_s > 0 else np.nan,
+                }
+            )
+        return pd.DataFrame(rows)
+
+    def write(self, directory) -> Path:
+        """Write pair tables, differential co-expression, matrices, and diagnostics."""
+        out = Path(directory)
+        out.mkdir(parents=True, exist_ok=True)
+        self.pairs.to_csv(out / "coexpression_pairs.csv", index=False)
+        self.summary().to_csv(out / "coexpression_summary.csv", index=False)
+        if self.differential is not None and len(self.differential) > 0:
+            self.differential.to_csv(out / "coexpression_differential.csv", index=False)
+        mat_dir = out / "matrices"
+        mat_dir.mkdir(exist_ok=True)
+        for strat, m_dict in self.matrices.items():
+            safe_s = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(strat))
+            for key in ("r_obs", "r_C", "r_A", "r_A_intra", "r_A_inter", "r_Delta"):
+                if key in m_dict:
+                    m_dict[key].to_csv(mat_dir / f"{safe_s}_{key}.csv")
+        (out / "coexpression_diagnostics.json").write_text(
+            json.dumps(self.diagnostics, indent=2, default=str) + "\n",
+            encoding="utf-8",
+        )
+        return out
+
+    def plot(self, out_path=None, **kwargs):
+        """Render the bilinear co-expression figure via ``braidlet.pl.plot_coexpression``."""
+        from .pl import plot_coexpression
+
+        return plot_coexpression(self, out_path=out_path, **kwargs)
+
+
+def _cov_to_corr(mats: dict[str, np.ndarray], *, min_snr: float = 0.05) -> dict[str, np.ndarray]:
+    """Scale covariance components to correlations with SNR floor and PSD-safe ``|r_obs| <= 1``.
+
+    Every component divides by the same symmetric denominator so
+    ``r_obs == r_C + r_A + r_I + r_Delta`` and ``r_A == r_A_intra + r_A_inter`` hold identically.
+    """
+    v_diag = np.diag(mats["obs"])
+    v_raw = np.diag(mats["obs_raw"])
+    v_floor = np.maximum(1e-12, float(min_snr) * np.maximum(v_raw, 0.0))
+    v_safe = np.where(v_diag >= v_floor, np.sqrt(np.maximum(v_diag, 1e-12)), np.nan)
+    denom = np.outer(v_safe, v_safe)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r_obs_raw = mats["obs"] / denom
+        # Bound noise-subtracted non-PSD off-diagonals while preserving exact additivity.
+        psd_scale = np.where(
+            np.isfinite(r_obs_raw) & (np.abs(r_obs_raw) > 1.0), np.abs(r_obs_raw), 1.0
+        )
+        denom_eff = denom * psd_scale
+        return {
+            **mats,
+            "r_obs": mats["obs"] / denom_eff,
+            "r_C": mats["C"] / denom_eff,
+            "r_A": mats["A"] / denom_eff,
+            "r_A_intra": mats["A_intra"] / denom_eff,
+            "r_A_inter": mats["A_inter"] / denom_eff,
+            "r_I": mats["I"] / denom_eff,
+            "r_Delta": mats["Delta"] / denom_eff,
+        }
+
+
+def decompose_coexpression(
+    p: np.ndarray,
+    m: np.ndarray,
+    noise_cov: np.ndarray | None = None,
+    fraction_cov: np.ndarray | None = None,
+    *,
+    weights: np.ndarray | None = None,
+    posterior: bool = False,
+) -> dict[str, np.ndarray]:
+    """Exact finite-sample bilinear covariance decomposition for all G x G pairs.
+
+    Matches ``0.25 * (decompose(u, posterior=posterior) - decompose(v, posterior=posterior))``
+    of ``braidlet.stats.decompose`` term-for-term to machine precision.
+    """
+    p = np.asarray(p, dtype=np.float64)
+    p = p / p.sum(axis=1, keepdims=True)
+    m = np.asarray(m, dtype=np.float64)
+    if p.ndim != 2 or m.ndim != 3 or p.shape != m.shape[:2]:
+        raise ValueError("p must be (donors, identities) and m must be (donors, identities, genes)")
+    d_n, k_n, g_n = m.shape
+    if d_n < 2:
+        raise ValueError("Need at least two donors for co-expression decomposition")
+
+    if weights is None:
+        w = np.full(d_n, 1.0 / d_n, dtype=np.float64)
+    else:
+        w = np.asarray(weights, dtype=np.float64)
+        if w.shape != (d_n,) or (w < 0).any() or w.sum() <= 0:
+            raise ValueError("weights must be nonnegative with positive sum")
+        w = w / w.sum()
+    centring = w - w**2
+
+    ms = m - m[0, 0][None, None, :]
+    p_bar = w @ p
+    m_bar = np.einsum("d,dkg->kg", w, ms)
+    pc = p - p_bar[None, :]
+    mc = ms - m_bar[None, :, :]
+    cov_p = (pc * w[:, None]).T @ pc
+
+    y_bulk = np.einsum("dk,dkg->dg", p, ms)
+    yc = y_bulk - (w @ y_bulk)[None, :]
+    c_proj = pc @ m_bar
+    a_proj = np.einsum("k,dkg->dg", p_bar, mc)
+
+    obs_raw = (yc * w[:, None]).T @ yc
+    c_raw = (c_proj * w[:, None]).T @ c_proj
+    a_raw = (a_proj * w[:, None]).T @ a_proj
+    i_raw = np.einsum("d,dkg,kl,dlh->gh", w, mc, cov_p, mc, optimize=True)
+    a_intra_raw = np.einsum("d,k,dkg,dkh->gh", w, p_bar**2, mc, mc)
+
+    if noise_cov is None and fraction_cov is None:
+        obs_mat, c_mat, a_mat, i_mat = obs_raw, c_raw, a_raw, i_raw
+        a_intra = a_intra_raw
+    else:
+        sgn = 1.0 if posterior else -1.0
+        t = (
+            np.zeros((d_n, k_n, g_n, g_n), dtype=np.float64)
+            if noise_cov is None
+            else np.asarray(noise_cov, dtype=np.float64)
+        )
+        if t.shape != (d_n, k_n, g_n, g_n):
+            raise ValueError("noise_cov must have shape (donors, identities, genes, genes)")
+        kt = np.einsum("d,dkgh->kgh", centring, t)
+        mean_noise = np.einsum("d,dkgh->kgh", w**2, t)
+
+        obs_b = np.einsum("d,dk,dkgh->gh", centring, p**2, t)
+        comp_b = np.einsum("k,kgh->gh", cov_p.diagonal(), mean_noise)
+        act_b_intra = np.einsum("d,k,dkgh->gh", centring, p_bar**2, t)
+        act_b = act_b_intra
+        int_b = np.einsum("k,kgh->gh", cov_p.diagonal(), kt)
+        a_intra_b = act_b_intra
+
+        if fraction_cov is not None:
+            s = np.asarray(fraction_cov, dtype=np.float64)
+            if s.shape != (d_n, k_n, k_n):
+                raise ValueError("fraction_cov must have shape (donors, identities, identities)")
+            ks = np.einsum("d,dkl->kl", centring, s)
+            pbar_cov = np.einsum("d,dkl->kl", w**2, s)
+            sd = np.einsum("dkk->dk", s)
+            obs_b = obs_b + (
+                np.einsum("d,dkg,dkl,dlh->gh", centring, ms, s, ms, optimize=True)
+                + sgn * np.einsum("d,dk,dkgh->gh", centring, sd, t)
+            )
+            comp_b = comp_b + (
+                np.einsum("kg,kl,lh->gh", m_bar, ks, m_bar)
+                + sgn * np.einsum("k,kgh->gh", ks.diagonal(), mean_noise)
+            )
+            act_b_pbar = np.einsum(
+                "d,dkg,dlh,kl->gh", w, mc, mc, pbar_cov, optimize=True
+            ) + sgn * np.einsum("k,kgh->gh", pbar_cov.diagonal(), kt)
+            act_b = act_b + act_b_pbar
+            a_intra_pbar = np.einsum(
+                "d,k,dkg,dkh->gh", w, pbar_cov.diagonal(), mc, mc
+            ) + sgn * np.einsum("k,kgh->gh", pbar_cov.diagonal(), kt)
+            a_intra_b = a_intra_b + a_intra_pbar
+            int_b = int_b + (
+                np.einsum("d,dkg,kl,dlh->gh", w, mc, ks, mc, optimize=True)
+                + sgn * np.einsum("k,kgh->gh", ks.diagonal(), kt)
+            )
+
+        obs_mat = obs_raw + sgn * obs_b
+        c_mat = c_raw + sgn * comp_b
+        a_mat = a_raw + sgn * act_b
+        i_mat = i_raw + sgn * int_b
+        a_intra = a_intra_raw + sgn * a_intra_b
+
+    a_inter = a_mat - a_intra
+    indep_mat = c_mat + a_mat + i_mat
+    delta_mat = obs_mat - indep_mat
+
+    return _cov_to_corr(
+        {
+            "obs": obs_mat,
+            "obs_raw": obs_raw,
+            "C": c_mat,
+            "A": a_mat,
+            "A_intra": a_intra,
+            "A_inter": a_inter,
+            "I": i_mat,
+            "Delta": delta_mat,
+        }
+    )
+
+
+def _pair_identity_attribution(
+    p: np.ndarray,
+    m: np.ndarray,
+    noise_cov: np.ndarray | None,
+    fraction_cov: np.ndarray | None,
+    k_levels: np.ndarray,
+    gs: np.ndarray,
+    hs: np.ndarray,
+    obs_diag: np.ndarray,
+    *,
+    weights: np.ndarray | None = None,
+    posterior: bool = False,
+) -> tuple[list[str], np.ndarray, list[str], np.ndarray]:
+    """Exact additive per-identity A_intra_k and cross-identity A_inter_(k,l) attribution.
+
+    Guarantees ``sum_k A_intra_k == A_intra`` and ``sum_{k<l} A_inter_(k,l) == A_inter``
+    to machine precision, computed directly on ``(gs, hs)`` without allocating (K, K, G, G).
+    """
+    n_p = len(gs)
+    if n_p == 0:
+        return [], np.empty(0), [], np.empty(0)
+    d_n, k_n, _ = m.shape
+    w = (
+        np.full(d_n, 1.0 / d_n, dtype=np.float64)
+        if weights is None
+        else np.asarray(weights, dtype=np.float64) / float(np.sum(weights))
+    )
+    centring = w - w**2
+    sgn = 1.0 if posterior else -1.0
+
+    ms = m - m[0, 0][None, None, :]
+    p_bar = w @ p
+    m_bar = np.einsum("d,dkg->kg", w, ms)
+    mc = ms - m_bar[None, :, :]
+    pbar_cov = (
+        np.einsum("d,dkl->kl", w**2, fraction_cov)
+        if fraction_cov is not None
+        else np.zeros((k_n, k_n), dtype=np.float64)
+    )
+    v_safe = np.where(obs_diag > 1e-12, np.sqrt(np.maximum(obs_diag, 1e-12)), np.nan)
+    denom = v_safe[gs] * v_safe[hs]
+
+    # Exact A_intra_k for each identity k (shape K x P):
+    mc_g = mc[:, :, gs]  # (D, K, P)
+    mc_h = mc[:, :, hs]
+    cov_kk = np.einsum("d,dkp,dkp->kp", w, mc_g, mc_h)
+    w_k_eff = p_bar**2 + sgn * pbar_cov.diagonal()
+    if noise_cov is not None:
+        kt_p = np.einsum("d,dkp->kp", centring, noise_cov[:, :, gs, hs])
+        a_intra_k = w_k_eff[:, None] * (cov_kk + sgn * kt_p)
+    else:
+        a_intra_k = w_k_eff[:, None] * cov_kk
+
+    best_k = np.argmax(np.abs(a_intra_k), axis=0)
+    top_intra_id = [str(k_levels[ki]) for ki in best_k]
+    best_intra_cov = a_intra_k[best_k, np.arange(n_p)]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        top_intra_r = best_intra_cov / denom
+
+    # Exact A_inter_(k, l) for unordered identity pairs k < l:
+    if k_n < 2:
+        return top_intra_id, top_intra_r, [""] * n_p, np.full(n_p, np.nan, dtype=np.float64)
+
+    best_inter_abs = np.full(n_p, -1.0, dtype=np.float64)
+    best_inter_cov = np.zeros(n_p, dtype=np.float64)
+    best_inter_lbl = [""] * n_p
+    for k in range(k_n):
+        mk_g = mc_g[:, k, :]
+        mk_h = mc_h[:, k, :]
+        for l_i in range(k + 1, k_n):
+            w_kl = float(p_bar[k] * p_bar[l_i] + sgn * pbar_cov[k, l_i])
+            cov_kl = np.einsum("d,dp,dp->p", w, mk_g, mc_h[:, l_i, :]) + np.einsum(
+                "d,dp,dp->p", w, mc_g[:, l_i, :], mk_h
+            )
+            contrib = w_kl * cov_kl
+            ac = np.abs(contrib)
+            better = ac > best_inter_abs
+            if better.any():
+                lbl = f"{k_levels[k]} <-> {k_levels[l_i]}"
+                best_inter_abs[better] = ac[better]
+                best_inter_cov[better] = contrib[better]
+                for pi in np.flatnonzero(better):
+                    best_inter_lbl[pi] = lbl
+    with np.errstate(invalid="ignore", divide="ignore"):
+        top_inter_r = best_inter_cov / denom
+    return top_intra_id, top_intra_r, best_inter_lbl, top_inter_r
+
+
+def _jackknife_coexpression(
+    p: np.ndarray,
+    m: np.ndarray,
+    noise_cov: np.ndarray,
+    fraction_cov: np.ndarray,
+    gs: np.ndarray,
+    hs: np.ndarray,
+    ref_res: dict[str, np.ndarray],
+    *,
+    weights: np.ndarray | None = None,
+    subjects: np.ndarray | None = None,
+    posterior: bool = False,
+    store_loo: bool = False,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray] | None, np.ndarray]:
+    """Leave-one-donor/subject-out jackknife SEs over all requested pairs in bounded RAM.
+
+    Uses shifted online variance accumulators (reference = full-sample estimate) so no
+    ``(U, G, G)`` tensor is ever allocated. When ``store_loo=True`` (only when subjects
+    overlap across differential strata), also returns per-subject LOO vectors for exact
+    paired/partially-paired differential co-expression inference.
+    """
+    n_p = len(gs)
+    keys = ("r_obs", "r_C", "r_A", "r_A_intra", "r_A_inter", "r_Delta")
+    d_n = len(p)
+    if subjects is None:
+        uniq_u = np.arange(d_n).astype(str)
+        subj_arr = uniq_u
+    else:
+        subj_arr = np.asarray(subjects).astype(str)
+        uniq_u = np.unique(subj_arr)
+    u_n = len(uniq_u)
+    if u_n < 3 or n_p == 0:
+        empty_se = {k: np.full(n_p, np.nan, dtype=np.float64) for k in keys}
+        return empty_se, None, uniq_u
+
+    refs = {k: ref_res[k][gs, hs].astype(np.float64) for k in keys}
+    s1 = {k: np.zeros(n_p, dtype=np.float64) for k in keys}
+    s2 = {k: np.zeros(n_p, dtype=np.float64) for k in keys}
+    cnt = {k: np.zeros(n_p, dtype=np.int64) for k in keys}
+    loo_keys = ("r_obs", "r_C", "r_A", "r_Delta")
+    loo_store = (
+        {k: np.full((u_n, n_p), np.nan, dtype=np.float64) for k in loo_keys} if store_loo else None
+    )
+
+    for idx_u, su in enumerate(uniq_u):
+        keep = subj_arr != su
+        if int(keep.sum()) < 2:
+            continue
+        w_k = None if weights is None else weights[keep]
+        est = decompose_coexpression(
+            p[keep],
+            m[keep],
+            noise_cov[keep],
+            fraction_cov[keep],
+            weights=w_k,
+            posterior=posterior,
+        )
+        for k in keys:
+            val = est[k][gs, hs]
+            ok = np.isfinite(val) & np.isfinite(refs[k])
+            diff = np.where(ok, val - refs[k], 0.0)
+            s1[k] += diff
+            s2[k] += diff * diff
+            cnt[k] += ok.astype(np.int64)
+            if loo_store is not None and k in loo_store:
+                loo_store[k][idx_u] = val
+
+    se_out: dict[str, np.ndarray] = {}
+    for k in keys:
+        c = cnt[k]
+        out = np.full(n_p, np.nan, dtype=np.float64)
+        good = c >= 2
+        if good.any():
+            mean_d = s1[k][good] / c[good]
+            var_d = np.maximum(s2[k][good] / c[good] - mean_d * mean_d, 0.0)
+            out[good] = np.sqrt((c[good] - 1.0) * var_d)
+        se_out[k] = out
+    return se_out, loo_store, uniq_u
+
+
+def _jackknife_pooled_batches(
+    batch_moms: list[tuple[dict, np.ndarray | None, np.ndarray | None]],
+    batch_ests: list[dict[str, np.ndarray]],
+    batch_weights: list[float],
+    gs: np.ndarray,
+    hs: np.ndarray,
+    ref_res: dict[str, np.ndarray],
+    *,
+    posterior: bool = False,
+) -> dict[str, np.ndarray]:
+    """Exact leave-one-subject-out jackknife SEs directly on the covariance-pooled estimator."""
+    n_p = len(gs)
+    keys = ("r_obs", "r_C", "r_A", "r_A_intra", "r_A_inter", "r_Delta")
+    cov_keys = ("obs", "obs_raw", "C", "A", "A_intra", "A_inter", "I", "Delta")
+    u_tot = float(sum(batch_weights))
+    if u_tot < 3.0 or n_p == 0:
+        return {k: np.full(n_p, np.nan, dtype=np.float64) for k in keys}
+
+    cov_sum = {
+        ck: sum(batch_weights[i] * batch_ests[i][ck] for i in range(len(batch_ests)))
+        for ck in cov_keys
+    }
+    refs = {k: ref_res[k][gs, hs].astype(np.float64) for k in keys}
+    s1 = {k: np.zeros(n_p, dtype=np.float64) for k in keys}
+    s2 = {k: np.zeros(n_p, dtype=np.float64) for k in keys}
+    cnt = {k: np.zeros(n_p, dtype=np.int64) for k in keys}
+
+    for (mom_b, w_b, subj_b), est_b, u_b in zip(batch_moms, batch_ests, batch_weights, strict=True):
+        d_b = len(mom_b["props"])
+        if subj_b is None:
+            subj_arr = np.arange(d_b).astype(str)
+            uniq_u = subj_arr
+        else:
+            subj_arr = np.asarray(subj_b).astype(str)
+            uniq_u = np.unique(subj_arr)
+        for su in uniq_u:
+            keep = subj_arr != su
+            if int(keep.sum()) < 2:
+                continue
+            w_k = None if w_b is None else w_b[keep]
+            est_loo_b = decompose_coexpression(
+                mom_b["props"][keep],
+                mom_b["means"][keep],
+                mom_b["noise_cov"][keep],
+                mom_b["fraction_cov"][keep],
+                weights=w_k,
+                posterior=posterior,
+            )
+            loo_cov = {
+                ck: (cov_sum[ck] - u_b * est_b[ck] + (u_b - 1.0) * est_loo_b[ck])
+                / max(u_tot - 1.0, 1.0)
+                for ck in cov_keys
+            }
+            loo_res = _cov_to_corr(loo_cov)
+            for k in keys:
+                val = loo_res[k][gs, hs]
+                ok = np.isfinite(val) & np.isfinite(refs[k])
+                diff = np.where(ok, val - refs[k], 0.0)
+                s1[k] += diff
+                s2[k] += diff * diff
+                cnt[k] += ok.astype(np.int64)
+
+    se_out: dict[str, np.ndarray] = {}
+    for k in keys:
+        c = cnt[k]
+        out = np.full(n_p, np.nan, dtype=np.float64)
+        good = c >= 2
+        if good.any():
+            mean_d = s1[k][good] / c[good]
+            var_d = np.maximum(s2[k][good] / c[good] - mean_d * mean_d, 0.0)
+            out[good] = np.sqrt((c[good] - 1.0) * var_d)
+        se_out[k] = out
+    return se_out
+
+
+def _parse_pairs_input(pairs) -> list[tuple[str, str]]:
+    """Normalise tuple list or decoupler/LIANA DataFrame into ``[(a, b), ...]``."""
+    if isinstance(pairs, pd.DataFrame):
+        lower_map = {str(c).lower(): c for c in pairs.columns}
+        col_a, col_b = None, None
+        for ca, cb in _PAIR_COL_CANDIDATES:
+            if ca in lower_map and cb in lower_map:
+                col_a, col_b = lower_map[ca], lower_map[cb]
+                break
+        if col_a is None or col_b is None:
+            raise ValueError(
+                "pairs DataFrame must contain a recognised edge pair of columns such as "
+                "(source, target), (ligand, receptor), (tf, target), or (feature_a, feature_b)"
+            )
+        seen: set[tuple[str, str]] = set()
+        out = []
+        for a, b in zip(pairs[col_a].astype(str), pairs[col_b].astype(str), strict=True):
+            if a != b and (a, b) not in seen:
+                seen.add((a, b))
+                out.append((a, b))
+        return out
+    seen_t: set[tuple[str, str]] = set()
+    out_t = []
+    for fa, fb in pairs:
+        sa, sb = str(fa), str(fb)
+        if sa != sb and (sa, sb) not in seen_t:
+            seen_t.add((sa, sb))
+            out_t.append((sa, sb))
+    return out_t
+
+
+def _extract_feature_matrix(
+    adata,
+    features,
+    *,
+    layer: str | None = None,
+    use_raw: bool = False,
+    normalized: bool = False,
+    gene_symbol_col: str | None = None,
+    scores_obsm: str | None = None,
+    max_features: int | None = 250,
+    chunk_size: int = 8192,
+) -> tuple[np.ndarray, list[str], np.ndarray | None]:
+    """Extract cell-by-feature float64 matrix and optional per-cell log library totals."""
+    if scores_obsm is not None:
+        if scores_obsm not in adata.obsm:
+            raise ValueError(f"scores_obsm key {scores_obsm!r} not found in adata.obsm")
+        mat = adata.obsm[scores_obsm]
+        if isinstance(mat, pd.DataFrame):
+            names = list(mat.columns.astype(str))
+            arr = mat.to_numpy(dtype=np.float64)
+        else:
+            arr = np.asarray(mat, dtype=np.float64)
+            names = [f"F{i + 1}" for i in range(arr.shape[1])]
+        if features is not None:
+            req = [str(f) for f in features]
+            idx = pd.Index(names).get_indexer(req)
+            if (idx < 0).any():
+                missing = [req[i] for i in np.flatnonzero(idx < 0)]
+                raise ValueError(f"Features missing from obsm[{scores_obsm!r}]: {missing}")
+            arr = arr[:, idx]
+            names = req
+        if max_features is not None and len(names) > int(max_features):
+            raise ValueError(
+                f"coexpression received {len(names)} features (> max_features={max_features}); "
+                "pass a smaller gene panel, explicit pairs, or max_features=None to override."
+            )
+        if not np.isfinite(arr).all():
+            raise ValueError("Feature scores in scores_obsm must be finite")
+        return arr, names, None
+
+    if features is None:
+        raise ValueError("Supply features, pairs, or scores_obsm")
+
+    x, gene_names = resolve_matrix(
+        adata, layer=layer, use_raw=use_raw, gene_symbol_col=gene_symbol_col
+    )
+    if normalized:
+        check_finite_matrix(x)
+    else:
+        check_raw_counts(x)
+
+    gene_to_col: dict[str, int] = {}
+    for idx_g, gname in enumerate(gene_names):
+        if gname not in gene_to_col:
+            gene_to_col[gname] = idx_g
+
+    is_sets = isinstance(features, dict)
+    if is_sets:
+        set_names = [str(k) for k in features]
+        if len(set_names) < 2:
+            raise ValueError("coexpression requires at least 2 features or gene sets")
+        unique_genes: list[str] = []
+        set_col_map: list[list[int]] = []
+        g_to_local: dict[str, int] = {}
+        for s_name, glist in features.items():
+            matched = []
+            for g in glist:
+                gs = str(g)
+                if gs in gene_to_col:
+                    if gs not in g_to_local:
+                        g_to_local[gs] = len(unique_genes)
+                        unique_genes.append(gs)
+                    matched.append(g_to_local[gs])
+            if not matched:
+                raise ValueError(f"Gene set {s_name!r} matched 0 genes in adata")
+            set_col_map.append(matched)
+        target_genes = unique_genes
+    else:
+        target_genes = list(dict.fromkeys(str(g) for g in features))
+        if len(target_genes) < 2:
+            raise ValueError("coexpression requires at least 2 distinct features")
+        set_names = target_genes
+        set_col_map = []
+
+    missing = [g for g in target_genes if g not in gene_to_col]
+    if missing:
+        raise ValueError(f"Genes not found in adata: {missing[:10]}")
+    if max_features is not None and len(set_names) > int(max_features):
+        raise ValueError(
+            f"coexpression received {len(set_names)} features (> max_features={max_features}); "
+            "pass a smaller gene panel, explicit pairs, or max_features=None to override."
+        )
+    cols = np.array([gene_to_col[g] for g in target_genes], dtype=np.int64)
+
+    n_cells = int(x.shape[0])
+    scale = None
+    log_totals = None
+    if not normalized:
+        totals = np.empty(n_cells, dtype=np.float64)
+        for start in range(0, n_cells, chunk_size):
+            end = min(start + chunk_size, n_cells)
+            blk = x[start:end]
+            if sparse.issparse(blk):
+                totals[start:end] = np.asarray(blk.sum(axis=1)).ravel()
+            else:
+                totals[start:end] = np.asarray(blk, dtype=np.float64).sum(axis=1)
+        pos = totals > 0
+        if not pos.any():
+            raise ValueError("Count matrix has zero total counts")
+        med = float(np.median(totals[pos]))
+        scale = np.where(pos, med / np.maximum(totals, 1e-12), 0.0)
+        log_totals = np.log(np.maximum(totals, 1.0))
+
+    n_out = len(set_names)
+    out = np.empty((n_cells, n_out), dtype=np.float64)
+    for start in range(0, n_cells, chunk_size):
+        end = min(start + chunk_size, n_cells)
+        blk = x[start:end]
+        if sparse.issparse(blk):
+            sub = blk[:, cols].toarray().astype(np.float64, copy=False)
+        else:
+            sub = np.asarray(blk, dtype=np.float64)[:, cols]
+        log_sub = sub if normalized else np.log1p(sub * scale[start:end, None])
+        if is_sets:
+            for si, local_idx in enumerate(set_col_map):
+                out[start:end, si] = log_sub[:, local_idx].mean(axis=1)
+        else:
+            out[start:end] = log_sub
+    return out, set_names, log_totals
+
+
+def _residualize_within_identity(
+    x_mat: np.ndarray,
+    samples: np.ndarray,
+    identities: np.ndarray,
+    strata: np.ndarray,
+    log_totals: np.ndarray,
+) -> np.ndarray:
+    """Remove donor-level log-library depth (linear + quadratic) within each (stratum, identity).
+
+    Operates on donor-identity mean log-library depth so within-donor cell covariance
+    (``noise_cov``) and per-identity baseline means (composition ``C``) are preserved exactly
+    while eliminating Jensen ``log1p`` depth curvature from ``r_A``.
+    """
+    out = x_mat.copy()
+    df_dk = pd.DataFrame({"s": strata, "d": samples, "k": identities, "lt": log_totals}, copy=False)
+    don_lt = df_dk.groupby(["s", "d", "k"], sort=False)["lt"].transform("mean").to_numpy(float)
+    for strat in pd.unique(strata):
+        s_mask = strata == strat
+        for ident in pd.unique(identities[s_mask]):
+            sel = s_mask & (identities == ident)
+            n_don = int(pd.unique(samples[sel]).size)
+            if n_don < 4:
+                continue
+            z = don_lt[sel]
+            zc = z - z.mean()
+            if float(zc @ zc) <= 1e-12:
+                continue
+            if n_don >= 6:
+                z2 = zc * zc
+                z2 = z2 - z2.mean()
+                design = np.column_stack([zc, z2])
+            else:
+                design = zc[:, None]
+            blk = out[sel]
+            beta, *_ = np.linalg.lstsq(design, blk, rcond=None)
+            out[sel] = blk - design @ beta
+    return out
+
+
+def _stratum_moments_cov(
+    x_mat: np.ndarray,
+    samples: np.ndarray,
+    identities: np.ndarray,
+    *,
+    min_cells: int,
+    eb_shrink: bool,
+) -> dict:
+    """Compute donor x identity counts, means (D, K, G), and noise cov (D, K, G, G)."""
+    d_levels, d_idx = np.unique(samples, return_inverse=True)
+    k_levels, k_idx = np.unique(identities, return_inverse=True)
+    n_d, n_k, n_g = len(d_levels), len(k_levels), x_mat.shape[1]
+
+    flat = d_idx * n_k + k_idx
+    counts = np.bincount(flat, minlength=n_d * n_k).reshape(n_d, n_k)
+    keep_d = (
+        counts.sum(axis=1) >= max(min_cells, 2) if eb_shrink else counts.min(axis=1) >= min_cells
+    )
+    d_kept = d_levels[keep_d]
+    counts_k = counts[keep_d]
+    n_dk = len(d_kept)
+    if n_dk == 0:
+        return {"donors": d_kept, "identities": k_levels, "counts": counts_k}
+
+    d_map = pd.Index(d_kept).get_indexer(samples)
+    ok_c = d_map >= 0
+    d_ok = d_map[ok_c]
+    k_ok = k_idx[ok_c]
+    x_ok = x_mat[ok_c]
+
+    means = np.full((n_dk, n_k, n_g), np.nan, dtype=np.float64)
+    noise_cov = np.zeros((n_dk, n_k, n_g, n_g), dtype=np.float64)
+    vars_diag = np.full((n_dk, n_k, n_g), np.nan, dtype=np.float64)
+
+    for di in range(n_dk):
+        sel_d = d_ok == di
+        kd = k_ok[sel_d]
+        xd = x_ok[sel_d]
+        for ki in range(n_k):
+            xdk = xd[kd == ki]
+            nk = len(xdk)
+            if nk == 0:
+                continue
+            mu = xdk.mean(axis=0)
+            means[di, ki] = mu
+            if nk >= 2:
+                xc = xdk - mu[None, :]
+                cov_dk = (xc.T @ xc) / (nk * (nk - 1))
+                noise_cov[di, ki] = cov_dk
+                vars_diag[di, ki] = np.diag(cov_dk)
+
+    shrink_info = None
+    if eb_shrink:
+        props, means, vars_eb, fc, shrink_info = _eb_shrink_stratum(
+            counts_k, means, vars_diag, min_cells=min_cells
+        )
+        # Preserve empirical within-cell correlations scaled to exact EB posterior variances.
+        for di in range(n_dk):
+            for ki in range(n_k):
+                sd_eb = np.sqrt(np.maximum(vars_eb[di, ki], 0.0))
+                if counts_k[di, ki] < 2:
+                    noise_cov[di, ki] = np.diag(vars_eb[di, ki])
+                else:
+                    raw_d = np.diag(noise_cov[di, ki])
+                    pos_d = raw_d > 1e-18
+                    inv_sd = np.where(pos_d, 1.0 / np.sqrt(np.maximum(raw_d, 1e-18)), 0.0)
+                    corr_dk = noise_cov[di, ki] * np.outer(inv_sd, inv_sd)
+                    np.fill_diagonal(corr_dk, 1.0)
+                    noise_cov[di, ki] = corr_dk * np.outer(sd_eb, sd_eb)
+    else:
+        props = counts_k / counts_k.sum(axis=1, keepdims=True)
+        fc = fraction_covariance(counts_k)
+
+    return {
+        "donors": d_kept,
+        "identities": k_levels,
+        "counts": counts_k,
+        "props": props,
+        "means": means,
+        "noise_cov": noise_cov,
+        "fraction_cov": fc,
+        "shrink_info": shrink_info,
+    }
+
+
+def _bilinear_perm_p(
+    mom: dict,
+    pair_indices: list[tuple[int, int]],
+    *,
+    weights: np.ndarray | None = None,
+    batches: np.ndarray | None = None,
+    subjects: np.ndarray | None = None,
+    posterior: bool = False,
+    n_permutations: int = 199,
+    seed: int = 0,
+) -> np.ndarray:
+    """Batch-blocked & subject-clustered exact permutation p-values for bilinear Delta_gh."""
+    if not pair_indices or n_permutations < 1:
+        return np.full(len(pair_indices), np.nan, dtype=np.float64)
+    p = mom["props"]
+    m = mom["means"]
+    t = mom["noise_cov"]
+    fc = mom["fraction_cov"]
+    d_n = len(p)
+    if d_n < 3:
+        return np.full(len(pair_indices), np.nan, dtype=np.float64)
+
+    mode, blocks = _build_perm_blocks(d_n, batches=batches, subjects=subjects)
+    if sum(1 for blk in blocks if len(blk) > 1) == 0:
+        return np.full(len(pair_indices), np.nan, dtype=np.float64)
+
+    w = np.full(d_n, 1.0 / d_n, dtype=np.float64) if weights is None else weights / weights.sum()
+    nonuniform = bool(np.ptp(w) > 1e-12)
+    base = decompose_coexpression(p, m, t, fc, weights=w, posterior=posterior)
+    gs = np.array([gi for gi, _ in pair_indices])
+    hs = np.array([hi for _, hi in pair_indices])
+    obs_delta = base["Delta"][gs, hs]
+    indep = (base["C"] + base["A"] + base["I"])[gs, hs]
+
+    rng = np.random.default_rng(seed)
+    row_idx = np.arange(d_n)
+    perm_deltas = np.empty((n_permutations, len(pair_indices)), dtype=np.float64)
+
+    if nonuniform:
+        for it in range(n_permutations):
+            perm = _draw_permutation(row_idx, mode, blocks, rng)
+            est = decompose_coexpression(p[perm], m, t, fc[perm], weights=w, posterior=posterior)
+            perm_deltas[it] = est["Delta"][gs, hs]
+    else:
+        sgn = 1.0 if posterior else -1.0
+        ms = m - m[0, 0][None, None, :]
+        c_wt = (d_n - 1.0) / d_n
+        f_pair = np.einsum("ik,rkg->irg", p, ms)
+        s_diag = np.einsum("dkk->dk", fc)
+        p2_cross = p**2 + sgn * s_diag
+        t_pairs = t[:, :, gs, hs]
+        ms_g = ms[:, :, gs]
+        ms_h = ms[:, :, hs]
+        for it in range(n_permutations):
+            perm = _draw_permutation(row_idx, mode, blocks, rng)
+            yp = f_pair[perm, row_idx]
+            dyp = yp - yp.mean(axis=0, keepdims=True)
+            obs_r = np.mean(dyp[:, gs] * dyp[:, hs], axis=0)
+            nt = np.einsum("dk,dkp->p", p2_cross[perm], t_pairs) / d_n
+            ns = np.einsum("dkp,dkl,dlp->p", ms_g, fc[perm], ms_h, optimize=True) / d_n
+            perm_deltas[it] = (obs_r + sgn * c_wt * (nt + ns)) - indep
+
+    perm_mean = perm_deltas.mean(axis=0)
+    obs_dev = np.abs(obs_delta - perm_mean)
+    perm_dev = np.abs(perm_deltas - perm_mean[None, :])
+    exceed = (perm_dev >= obs_dev[None, :] - 1e-12).sum(axis=0)
+    return (exceed + 1.0) / (n_permutations + 1.0)
+
+
+def _classify_edge(r_obs: float, r_c: float, r_a: float, r_d: float, cutoff: float) -> str:
+    if not np.isfinite(r_obs) or abs(r_obs) < cutoff:
+        return "weak"
+    if abs(r_c) >= max(abs(r_a), abs(r_d)) and abs(r_c) >= 0.5 * abs(r_obs):
+        return "compositional"
+    if abs(r_a) >= max(abs(r_c), abs(r_d)) and abs(r_a) >= 0.5 * abs(r_obs):
+        return "regulatory"
+    return "coupled_mixed"
+
+
+def _student_p(est: np.ndarray, se: np.ndarray, dof: float | np.ndarray) -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        t_val = np.abs(est) / se
+        ok = np.isfinite(t_val) & (se > 0.0) & (np.asarray(dof) >= 1.0)
+        out = np.full_like(est, np.nan, dtype=np.float64)
+        if np.ndim(dof) == 0:
+            out[ok] = 2.0 * student_t.sf(t_val[ok], float(dof))
+        else:
+            out[ok] = 2.0 * student_t.sf(t_val[ok], np.asarray(dof, dtype=np.float64)[ok])
+    return out
+
+
+def coexpression(
+    adata,
+    features=None,
+    donor_key: str = "",
+    identity_key: str = "",
+    *,
+    sample_key: str | None = None,
+    stratum_key: str | None = None,
+    batch_key: str | None = None,
+    batch_mode: str = "block",
+    layer: str | None = None,
+    use_raw: bool = False,
+    normalized: bool = False,
+    adjust_depth: bool = True,
+    gene_symbol_col: str | None = None,
+    scores_obsm: str | None = None,
+    pairs: list[tuple[str, str]] | pd.DataFrame | None = None,
+    contrast_groups: tuple[str, str] | None = None,
+    min_cells: int = 2,
+    min_donors: int = 5,
+    eb_shrink: bool = False,
+    max_features: int | None = 250,
+    n_permutations: int = 199,
+    max_perm_pairs: int = 250,
+    strong_r: float = 0.45,
+    diff_r: float = 0.35,
+    seed: int = 0,
+) -> Coexpression:
+    """Decompose donor-level pairwise co-variation into C, A_intra, A_inter, I, and Delta.
+
+    Supports raw counts (default, with within-identity log-library depth adjustment when
+    ``adjust_depth=True``), pre-normalised matrices (``normalized=True``), ``adata.raw``
+    (``use_raw=True``), pre-computed scores (``scores_obsm``), gene lists, gene-set dicts,
+    or edge-list DataFrames passed via ``pairs``. Set ``batch_mode="pool"`` with
+    ``batch_key`` to pool within-batch covariance matrices while preserving exact
+    bilinear additivity and covariance-pooled jackknife SEs.
+    """
+    if not donor_key or not identity_key:
+        raise ValueError("donor_key and identity_key are required")
+    if identity_key not in adata.obs:
+        raise ValueError(f"identity_key {identity_key!r} not found in adata.obs")
+    if adata.obs[identity_key].isna().any():
+        raise ValueError(f"identity_key {identity_key!r} contains missing values")
+    if batch_mode not in ("block", "pool"):
+        raise ValueError("batch_mode must be 'block' or 'pool'")
+
+    parsed_pairs = None if pairs is None else _parse_pairs_input(pairs)
+    inferred_pairs_info = None
+    if features is None and parsed_pairs is not None and scores_obsm is None:
+        _, avail_names = resolve_matrix(
+            adata, layer=layer, use_raw=use_raw, gene_symbol_col=gene_symbol_col
+        )
+        avail = set(avail_names.tolist())
+        n_total_edges = len(parsed_pairs)
+        parsed_pairs = [(a, b) for a, b in parsed_pairs if a in avail and b in avail]
+        if not parsed_pairs:
+            raise ValueError("No edges in pairs matched genes present in adata")
+        features = list(dict.fromkeys([g for edge in parsed_pairs for g in edge]))
+        inferred_pairs_info = {"input_edges": n_total_edges, "matched_edges": len(parsed_pairs)}
+
+    obs_sample_key = sample_key if sample_key is not None else donor_key
+    obs_subject_key = donor_key if sample_key is not None else None
+    samples_all = adata.obs[obs_sample_key].astype(str).to_numpy()
+    idents_all = adata.obs[identity_key].astype(str).to_numpy()
+    strata_all = (
+        np.full(len(samples_all), "all", dtype=object)
+        if stratum_key is None
+        else adata.obs[stratum_key].astype(str).to_numpy()
+    )
+    batches_all = None if batch_key is None else adata.obs[batch_key].astype(str).to_numpy()
+    subjects_all = (
+        None if obs_subject_key is None else adata.obs[obs_subject_key].astype(str).to_numpy()
+    )
+
+    x_feat, feat_names, log_totals = _extract_feature_matrix(
+        adata,
+        features,
+        layer=layer,
+        use_raw=use_raw,
+        normalized=normalized,
+        gene_symbol_col=gene_symbol_col,
+        scores_obsm=scores_obsm,
+        max_features=max_features,
+    )
+    depth_adjusted = bool(adjust_depth and log_totals is not None)
+    if depth_adjusted:
+        x_feat = _residualize_within_identity(
+            x_feat, samples_all, idents_all, strata_all, log_totals
+        )
+    n_g = len(feat_names)
+    name_to_i = {nm: i for i, nm in enumerate(feat_names)}
+    if parsed_pairs is not None:
+        pair_indices: list[tuple[int, int]] = []
+        for sa, sb in parsed_pairs:
+            if sa not in name_to_i or sb not in name_to_i:
+                if inferred_pairs_info is not None:
+                    continue
+                raise ValueError(f"Pair ({sa!r}, {sb!r}) not in extracted features")
+            if sa != sb:
+                pair_indices.append((name_to_i[sa], name_to_i[sb]))
+    else:
+        pair_indices = [(i, j) for i in range(n_g) for j in range(i + 1, n_g)]
+
+    gs = np.array([gi for gi, _ in pair_indices], dtype=np.int64)
+    hs = np.array([hi for _, hi in pair_indices], dtype=np.int64)
+
+    sample_batch = (
+        None
+        if batches_all is None
+        else pd.Series(batches_all, index=samples_all).groupby(level=0).first()
+    )
+    sample_subj = (
+        None
+        if subjects_all is None
+        else pd.Series(subjects_all, index=samples_all).groupby(level=0).first()
+    )
+
+    strata_order = [str(s) for s in pd.unique(strata_all)]
+    # Check if subjects overlap across strata (determines whether paired LOO vectors are needed).
+    need_diff_loo = False
+    if len(strata_order) >= 2 and sample_subj is not None:
+        strat_subjs = [
+            set(sample_subj.reindex(np.unique(samples_all[strata_all == s])).dropna().astype(str))
+            for s in strata_order
+        ]
+        for i in range(len(strat_subjs)):
+            for j_s in range(i + 1, len(strat_subjs)):
+                if strat_subjs[i] & strat_subjs[j_s]:
+                    need_diff_loo = True
+
+    pair_rows: list[dict] = []
+    matrices: dict[str, dict[str, pd.DataFrame]] = {}
+    stratum_diag: dict[str, dict] = {}
+    stratum_jk_meta: dict[str, dict] = {}
+    warnings_out: list[str] = []
+
+    def _subject_weights(d_kept_arr):
+        if sample_subj is None or len(d_kept_arr) == 0:
+            return None, len(d_kept_arr), None
+        subj_s = sample_subj.reindex(d_kept_arr).to_numpy().astype(str)
+        uniq_u, inv_u, cnt_u = np.unique(subj_s, return_inverse=True, return_counts=True)
+        n_indep = len(uniq_u)
+        w_s = (
+            1.0 / (len(uniq_u) * cnt_u[inv_u])
+            if (len(uniq_u) < len(d_kept_arr) and np.ptp(cnt_u) > 0)
+            else None
+        )
+        return subj_s, n_indep, w_s
+
+    for strat in strata_order:
+        mask = strata_all == strat
+        use_batch_pool = batch_key is not None and batch_mode == "pool"
+
+        if use_batch_pool:
+            b_vals = batches_all[mask]
+            batch_ests = []
+            batch_weights = []
+            batch_moms = []
+            n_samples_tot = 0
+            n_indep_tot = 0
+            for bv in pd.unique(b_vals):
+                b_mask = mask & (batches_all == bv)
+                mom_b = _stratum_moments_cov(
+                    x_feat[b_mask],
+                    samples_all[b_mask],
+                    idents_all[b_mask],
+                    min_cells=min_cells,
+                    eb_shrink=eb_shrink,
+                )
+                d_b = mom_b["donors"]
+                subj_b, n_u_b, w_b = _subject_weights(d_b)
+                if n_u_b < min_donors:
+                    continue
+                res_b = decompose_coexpression(
+                    mom_b["props"],
+                    mom_b["means"],
+                    mom_b["noise_cov"],
+                    mom_b["fraction_cov"],
+                    weights=w_b,
+                    posterior=eb_shrink,
+                )
+                batch_ests.append(res_b)
+                batch_weights.append(float(n_u_b))
+                batch_moms.append((mom_b, w_b, subj_b))
+                n_samples_tot += len(d_b)
+                n_indep_tot += n_u_b
+            if not batch_ests:
+                warnings_out.append(
+                    f"Stratum {strat!r} skipped under batch_mode='pool' "
+                    f"(no batch had >= min_donors={min_donors} retained donors)."
+                )
+                continue
+            wb = np.asarray(batch_weights, dtype=np.float64)
+            wb = wb / wb.sum()
+            pooled_cov = {
+                ck: sum(wb[i] * batch_ests[i][ck] for i in range(len(batch_ests)))
+                for ck in ("obs", "obs_raw", "C", "A", "A_intra", "A_inter", "I", "Delta")
+            }
+            res = _cov_to_corr(pooled_cov)
+            jk_se = _jackknife_pooled_batches(
+                batch_moms,
+                batch_ests,
+                batch_weights,
+                gs,
+                hs,
+                res,
+                posterior=eb_shrink,
+            )
+            loo_store = None
+            uniq_u = np.arange(n_indep_tot).astype(str)
+            # Use largest batch's identity attribution as representative under batch pooling.
+            lead_i = int(np.argmax(wb))
+            lead_mom, lead_w, _ = batch_moms[lead_i]
+            top_intra_id, top_intra_r, top_inter_lbl, top_inter_r = _pair_identity_attribution(
+                lead_mom["props"],
+                lead_mom["means"],
+                lead_mom["noise_cov"],
+                lead_mom["fraction_cov"],
+                lead_mom["identities"],
+                gs,
+                hs,
+                np.diag(res["obs"]),
+                weights=lead_w,
+                posterior=eb_shrink,
+            )
+            perm_p_map: dict[tuple[int, int], float] = {}
+            n_don_s = n_samples_tot
+            n_indep = n_indep_tot
+            n_batches_used = len(batch_ests)
+            shrink_info = {"batches_pooled": n_batches_used}
+        else:
+            mom = _stratum_moments_cov(
+                x_feat[mask],
+                samples_all[mask],
+                idents_all[mask],
+                min_cells=min_cells,
+                eb_shrink=eb_shrink,
+            )
+            d_kept = mom["donors"]
+            subj_s, n_indep, w_s = _subject_weights(d_kept)
+            if n_indep < min_donors:
+                warnings_out.append(
+                    f"Stratum {strat!r} skipped ({n_indep} < min_donors={min_donors})."
+                )
+                continue
+
+            res = decompose_coexpression(
+                mom["props"],
+                mom["means"],
+                mom["noise_cov"],
+                mom["fraction_cov"],
+                weights=w_s,
+                posterior=eb_shrink,
+            )
+            jk_se, loo_store, uniq_u = _jackknife_coexpression(
+                mom["props"],
+                mom["means"],
+                mom["noise_cov"],
+                mom["fraction_cov"],
+                gs,
+                hs,
+                res,
+                weights=w_s,
+                subjects=subj_s,
+                posterior=eb_shrink,
+                store_loo=need_diff_loo,
+            )
+            top_intra_id, top_intra_r, top_inter_lbl, top_inter_r = _pair_identity_attribution(
+                mom["props"],
+                mom["means"],
+                mom["noise_cov"],
+                mom["fraction_cov"],
+                mom["identities"],
+                gs,
+                hs,
+                np.diag(res["obs"]),
+                weights=w_s,
+                posterior=eb_shrink,
+            )
+            b_s = None if sample_batch is None else sample_batch.reindex(d_kept).to_numpy()
+            perm_p_map = {}
+            if n_permutations > 0 and len(pair_indices) > 0:
+                if len(pair_indices) <= max_perm_pairs:
+                    test_idx = pair_indices
+                else:
+                    abs_d = np.array([abs(res["r_Delta"][i, j]) for i, j in pair_indices])
+                    top_pos = np.argsort(np.nan_to_num(abs_d, nan=-1.0))[::-1][:max_perm_pairs]
+                    test_idx = [pair_indices[p_i] for p_i in top_pos]
+                pvals = _bilinear_perm_p(
+                    mom,
+                    test_idx,
+                    weights=w_s,
+                    batches=b_s,
+                    subjects=subj_s,
+                    posterior=eb_shrink,
+                    n_permutations=n_permutations,
+                    seed=seed,
+                )
+                perm_p_map = {
+                    pair_ij: float(pv) for pair_ij, pv in zip(test_idx, pvals, strict=True)
+                }
+            n_don_s = len(d_kept)
+            n_batches_used = 1
+            shrink_info = mom["shrink_info"]
+
+        matrices[strat] = {
+            key: pd.DataFrame(res[key], index=feat_names, columns=feat_names)
+            for key in ("r_obs", "r_C", "r_A", "r_A_intra", "r_A_inter", "r_I", "r_Delta")
+        }
+
+        dof_s = max(n_indep - n_batches_used, 1)
+        r_obs_v = res["r_obs"][gs, hs]
+        r_a_v = res["r_A"][gs, hs]
+        r_d_v = res["r_Delta"][gs, hs]
+        r_i_v = res["r_I"][gs, hs]
+        # Center r_Delta test on finite-U independent-pairing expectation -r_I / (U - 1).
+        r_d_null = np.where(np.isfinite(r_i_v), -r_i_v / max(n_indep - 1, 1), 0.0)
+        r_obs_p = _student_p(r_obs_v, jk_se["r_obs"], dof_s)
+        r_a_p = _student_p(r_a_v, jk_se["r_A"], dof_s)
+        r_d_p = _student_p(r_d_v - r_d_null, jk_se["r_Delta"], dof_s)
+        r_obs_fdr = bh_fdr(r_obs_p)
+        r_a_fdr = bh_fdr(r_a_p)
+        r_d_fdr = bh_fdr(r_d_p)
+
+        stratum_jk_meta[strat] = {
+            "n_indep": int(n_indep),
+            "uniq_u": uniq_u,
+            "loo": loo_store,
+            "se": jk_se,
+        }
+
+        for pi, (gi, hi) in enumerate(pair_indices):
+            r_o = float(r_obs_v[pi])
+            r_c = float(res["r_C"][gi, hi])
+            r_a = float(r_a_v[pi])
+            r_d = float(r_d_v[pi])
+            pair_rows.append(
+                {
+                    "stratum": strat,
+                    "feature_a": feat_names[gi],
+                    "feature_b": feat_names[hi],
+                    "n_donors": int(n_don_s),
+                    "n_subjects": int(n_indep),
+                    "cov_obs": float(res["obs"][gi, hi]),
+                    "cov_obs_raw": float(res["obs_raw"][gi, hi]),
+                    "cov_C": float(res["C"][gi, hi]),
+                    "cov_A": float(res["A"][gi, hi]),
+                    "cov_A_intra": float(res["A_intra"][gi, hi]),
+                    "cov_A_inter": float(res["A_inter"][gi, hi]),
+                    "cov_I": float(res["I"][gi, hi]),
+                    "cov_Delta": float(res["Delta"][gi, hi]),
+                    "r_obs": r_o,
+                    "r_obs_se": float(jk_se["r_obs"][pi]),
+                    "r_obs_p": float(r_obs_p[pi]),
+                    "r_obs_fdr": float(r_obs_fdr[pi]),
+                    "r_C": r_c,
+                    "r_C_se": float(jk_se["r_C"][pi]),
+                    "r_A": r_a,
+                    "r_A_se": float(jk_se["r_A"][pi]),
+                    "r_A_p": float(r_a_p[pi]),
+                    "r_A_fdr": float(r_a_fdr[pi]),
+                    "r_A_intra": float(res["r_A_intra"][gi, hi]),
+                    "r_A_intra_se": float(jk_se["r_A_intra"][pi]),
+                    "r_A_inter": float(res["r_A_inter"][gi, hi]),
+                    "r_A_inter_se": float(jk_se["r_A_inter"][pi]),
+                    "r_I": float(res["r_I"][gi, hi]),
+                    "r_Delta": r_d,
+                    "r_Delta_se": float(jk_se["r_Delta"][pi]),
+                    "r_Delta_p": float(r_d_p[pi]),
+                    "r_Delta_fdr": float(r_d_fdr[pi]),
+                    "delta_perm_p": perm_p_map.get((gi, hi), np.nan),
+                    "top_intra_identity": top_intra_id[pi],
+                    "top_intra_r": float(top_intra_r[pi]),
+                    "top_inter_pair": top_inter_lbl[pi],
+                    "top_inter_r": float(top_inter_r[pi]),
+                    "regime": _classify_edge(r_o, r_c, r_a, r_d, strong_r),
+                }
+            )
+        stratum_diag[strat] = {
+            "n_samples": int(n_don_s),
+            "n_independent_donors": int(n_indep),
+            "batch_mode": batch_mode if batch_key is not None else None,
+            "eb_shrink": shrink_info,
+        }
+
+    pairs_df = pd.DataFrame(pair_rows)
+
+    # Differential co-expression across two strata with exact Welch / paired jackknife SE, p, FDR.
+    diff_df = None
+    avail_strata = list(matrices.keys())
+    pair_ref_alt: tuple[str, str] | None = None
+    if contrast_groups is not None:
+        ref_s, alt_s = str(contrast_groups[0]), str(contrast_groups[1])
+        if ref_s in matrices and alt_s in matrices:
+            pair_ref_alt = (ref_s, alt_s)
+        else:
+            warnings_out.append(
+                f"contrast_groups ({ref_s!r}, {alt_s!r}) not both estimable in {avail_strata}."
+            )
+    elif len(avail_strata) == 2:
+        pair_ref_alt = (avail_strata[0], avail_strata[1])
+
+    if pair_ref_alt is not None and not pairs_df.empty:
+        ref_s, alt_s = pair_ref_alt
+        p_ref = pairs_df[pairs_df["stratum"] == ref_s].reset_index(drop=True)
+        p_alt = pairs_df[pairs_df["stratum"] == alt_s].reset_index(drop=True)
+        m_ref = stratum_jk_meta[ref_s]
+        m_alt = stratum_jk_meta[alt_s]
+        u_ref, u_alt = m_ref["n_indep"], m_alt["n_indep"]
+        shared_u = (
+            set(m_ref["uniq_u"]) & set(m_alt["uniq_u"])
+            if (m_ref["loo"] is not None and m_alt["loo"] is not None)
+            else set()
+        )
+
+        diff_cols = ("r_obs", "r_C", "r_A", "r_Delta")
+        diff_se: dict[str, np.ndarray] = {}
+        diff_p: dict[str, np.ndarray] = {}
+        diff_fdr: dict[str, np.ndarray] = {}
+        for ck in diff_cols:
+            dv = p_alt[ck].to_numpy(dtype=np.float64) - p_ref[ck].to_numpy(dtype=np.float64)
+            if shared_u:
+                # Exact paired / partially-paired subject-clustered jackknife variance.
+                u_union = sorted(set(m_ref["uniq_u"]) | set(m_alt["uniq_u"]))
+                idx_r = {su: i for i, su in enumerate(m_ref["uniq_u"])}
+                idx_a = {su: i for i, su in enumerate(m_alt["uniq_u"])}
+                loo_r = m_ref["loo"][ck]
+                loo_a = m_alt["loo"][ck]
+                kr = np.isfinite(loo_r).sum(axis=0)
+                ka = np.isfinite(loo_a).sum(axis=0)
+                mr = np.where(kr > 0, np.nansum(loo_r, axis=0) / np.maximum(kr, 1), np.nan)
+                ma = np.where(ka > 0, np.nansum(loo_a, axis=0) / np.maximum(ka, 1), np.nan)
+                fac_r = np.where(
+                    kr >= 2, np.sqrt(np.maximum(kr - 1.0, 0.0) / np.maximum(kr, 1.0)), np.nan
+                )
+                fac_a = np.where(
+                    ka >= 2, np.sqrt(np.maximum(ka - 1.0, 0.0) / np.maximum(ka, 1.0)), np.nan
+                )
+                var_sum = np.zeros(len(dv), dtype=np.float64)
+                for su in u_union:
+                    sr = (
+                        np.nan_to_num(fac_r * (loo_r[idx_r[su]] - mr), nan=0.0)
+                        if su in idx_r
+                        else 0.0
+                    )
+                    sa = (
+                        np.nan_to_num(fac_a * (loo_a[idx_a[su]] - ma), nan=0.0)
+                        if su in idx_a
+                        else 0.0
+                    )
+                    var_sum += (sa - sr) ** 2
+                se_v = np.where((kr >= 2) & (ka >= 2), np.sqrt(np.maximum(var_sum, 0.0)), np.nan)
+                dof_v = float(max(len(u_union) - 1, 1))
+            else:
+                se_r = p_ref[f"{ck}_se"].to_numpy(dtype=np.float64)
+                se_a = p_alt[f"{ck}_se"].to_numpy(dtype=np.float64)
+                vr, va = se_r**2, se_a**2
+                se_v = np.sqrt(vr + va)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    denom_df = (vr**2) / max(u_ref - 1, 1) + (va**2) / max(u_alt - 1, 1)
+                    dof_v = np.where(denom_df > 0.0, (vr + va) ** 2 / denom_df, 1.0)
+            pv = _student_p(dv, se_v, dof_v)
+            diff_se[ck] = se_v
+            diff_p[ck] = pv
+            diff_fdr[ck] = bh_fdr(pv)
+
+        d_obs = p_alt["r_obs"].to_numpy(float) - p_ref["r_obs"].to_numpy(float)
+        d_c = p_alt["r_C"].to_numpy(float) - p_ref["r_C"].to_numpy(float)
+        d_a = p_alt["r_A"].to_numpy(float) - p_ref["r_A"].to_numpy(float)
+        d_ai = p_alt["r_A_intra"].to_numpy(float) - p_ref["r_A_intra"].to_numpy(float)
+        d_ax = p_alt["r_A_inter"].to_numpy(float) - p_ref["r_A_inter"].to_numpy(float)
+        d_i = p_alt["r_I"].to_numpy(float) - p_ref["r_I"].to_numpy(float)
+        d_d = p_alt["r_Delta"].to_numpy(float) - p_ref["r_Delta"].to_numpy(float)
+        diff_df = pd.DataFrame(
+            {
+                "feature_a": p_ref["feature_a"].to_numpy(),
+                "feature_b": p_ref["feature_b"].to_numpy(),
+                "reference": ref_s,
+                "target": alt_s,
+                "r_obs_ref": p_ref["r_obs"].to_numpy(float),
+                "r_obs_target": p_alt["r_obs"].to_numpy(float),
+                "diff_r_obs": d_obs,
+                "diff_r_obs_se": diff_se["r_obs"],
+                "diff_r_obs_p": diff_p["r_obs"],
+                "diff_r_obs_fdr": diff_fdr["r_obs"],
+                "diff_r_C": d_c,
+                "diff_r_C_se": diff_se["r_C"],
+                "diff_r_C_p": diff_p["r_C"],
+                "diff_r_C_fdr": diff_fdr["r_C"],
+                "diff_r_A": d_a,
+                "diff_r_A_se": diff_se["r_A"],
+                "diff_r_A_p": diff_p["r_A"],
+                "diff_r_A_fdr": diff_fdr["r_A"],
+                "diff_r_A_intra": d_ai,
+                "diff_r_A_inter": d_ax,
+                "diff_r_I": d_i,
+                "diff_r_Delta": d_d,
+                "diff_r_Delta_se": diff_se["r_Delta"],
+                "diff_r_Delta_p": diff_p["r_Delta"],
+                "diff_r_Delta_fdr": diff_fdr["r_Delta"],
+                "diff_driver": [
+                    _classify_edge(o, c, a, d, diff_r)
+                    for o, c, a, d in zip(d_obs, d_c, d_a, d_d, strict=True)
+                ],
+            }
+        )
+
+    diagnostics = {
+        "n_features": int(n_g),
+        "n_pairs_per_stratum": int(len(pair_indices)),
+        "support_mode": "eb_shrunk" if eb_shrink else "complete_case",
+        "batch_mode": batch_mode if batch_key is not None else None,
+        "normalized": bool(normalized),
+        "adjust_depth": bool(depth_adjusted),
+        "max_features": None if max_features is None else int(max_features),
+        "use_raw": bool(use_raw),
+        "inferred_pairs": inferred_pairs_info,
+        "min_cells": int(min_cells),
+        "min_donors": int(min_donors),
+        "n_permutations": int(n_permutations),
+        "strong_r_cutoff": float(strong_r),
+        "diff_r_cutoff": float(diff_r),
+        "strata": stratum_diag,
+        "differential_pair": list(pair_ref_alt) if pair_ref_alt is not None else None,
+        "warnings": warnings_out,
+    }
+    return Coexpression(
+        pairs=pairs_df,
+        matrices=matrices,
+        features=feat_names,
+        diagnostics=diagnostics,
+        differential=diff_df,
+    )

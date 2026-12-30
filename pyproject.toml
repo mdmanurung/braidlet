@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "braidlet"
+version = "0.9.0"
+description = "Donor-level gene programme discovery, composition/activity/pairing variance decomposition, Kitagawa-Oaxaca contrasts, and de-confounded donor co-variation for single-cell data"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "braidlet contributors" }]
+keywords = [
+  "single-cell",
+  "variance decomposition",
+  "gene programmes",
+  "composition",
+  "activity",
+  "coexpression",
+  "grn",
+  "mediation",
+  "empirical-bayes",
+  "donor",
+  "anndata",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+  "numpy>=1.26,<3",
+  "scipy>=1.11,<2",
+  "pandas>=2.1,<4",
+  "anndata>=0.10.8,<0.15",
+]
+
+[project.urls]
+Homepage = "https://github.com/braidlet/braidlet"
+Repository = "https://github.com/braidlet/braidlet"
+Issues = "https://github.com/braidlet/braidlet/issues"
+Changelog = "https://github.com/braidlet/braidlet/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.8,<4"]
+dev = ["matplotlib>=3.8,<4", "pytest>=8,<9", "ruff>=0.9", "build>=1.2", "twine>=5"]
+
+[tool.setuptools.package-data]
+braidlet = ["py.typed"]
+
+[project.scripts]
+braidlet = "braidlet.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
