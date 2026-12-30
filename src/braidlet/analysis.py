@@ -1147,7 +1147,12 @@ def analyse(
         result.genes = found.genes_table()
         checks = found.technical.copy()
         checks.insert(1, "reproducibility", found.reproducibility)
-        checks.insert(2, "explained", found.programmes.explained)
+        cf_min = found.diagnostics.get("crossfit_min_cosine")
+        if cf_min and len(cf_min) == len(checks):
+            checks.insert(2, "crossfit_min_cosine", cf_min)
+            checks.insert(3, "explained", found.programmes.explained)
+        else:
+            checks.insert(2, "explained", found.programmes.explained)
         result.programme_checks = checks
         result.gene_screen = found.screen
         result.rank_choice = found.rank_table

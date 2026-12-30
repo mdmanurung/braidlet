@@ -1145,18 +1145,37 @@ def reproducibility(
     subjects=None,
     centre_within_donor: bool = False,
     available_case: bool = False,
+    screen_in_folds: bool = False,
+    n_genes: int | None = None,
+    include=(),
+    exclude=EXCLUDE,
+    species: str = "auto",
 ) -> np.ndarray:
     r = len(programmes.loadings)
-    mom_g = mom.subset(None, programmes.genes)
+    mom_g = mom if screen_in_folds else mom.subset(None, programmes.genes)
+    target_n = int(n_genes) if n_genes is not None else len(programmes.genes)
     scores = []
     for split in range(n_splits):
         halves = split_donors(mom_g, strata, subjects=subjects, seed=seed + split)
         worst = np.ones(r)
         for half in halves:
+            sub_mom = mom_g.subset(half)
+            if screen_in_folds:
+                sub_screen = gene_screen(
+                    sub_mom, strata, min_cells=min_cells, available_case=available_case
+                )
+                fold_genes = select_genes(
+                    sub_screen, target_n, include=include, exclude=exclude, species=species
+                )
+                if len(fold_genes) < r:
+                    worst = np.zeros(r)
+                    continue
+            else:
+                fold_genes = programmes.genes
             fit = discover(
-                mom_g.subset(half),
+                sub_mom,
                 r,
-                programmes.genes,
+                fold_genes,
                 min_cells=min_cells,
                 strata=strata,
                 covariates=covariates,
@@ -1167,7 +1186,10 @@ def reproducibility(
                 centre_within_donor=centre_within_donor,
                 available_case=available_case,
             )
-            sim, _col = match(programmes.loadings, fit.loadings)
+            if screen_in_folds:
+                _col, _sign, sim = _align(programmes, fit)
+            else:
+                sim, _col = match(programmes.loadings, fit.loadings)
             worst = np.minimum(worst, sim)
         scores.append(worst)
     return np.median(np.array(scores), axis=0)
@@ -1208,8 +1230,12 @@ def _align(reference: DonorProgrammes, other: DonorProgrammes):
         if not ref_idx:
             n = len(reference.loadings)
             return np.arange(n), np.ones(n), np.zeros(n)
-        a_mat = reference.loadings[:, ref_idx]
-        b_mat = other.loadings[:, oth_idx]
+        a_sub = reference.loadings[:, ref_idx]
+        b_sub = other.loadings[:, oth_idx]
+        a_norm = np.linalg.norm(a_sub, axis=1, keepdims=True)
+        b_norm = np.linalg.norm(b_sub, axis=1, keepdims=True)
+        a_mat = np.where(a_norm > 1e-12, a_sub / np.maximum(a_norm, 1e-12), 0.0)
+        b_mat = np.where(b_norm > 1e-12, b_sub / np.maximum(b_norm, 1e-12), 0.0)
     sim, col = match(a_mat, b_mat)
     sign = np.sign(np.einsum("jg,jg->j", a_mat, b_mat[col]))
     sign[sign == 0] = 1
@@ -1438,7 +1464,18 @@ def discover_programmes(
         )
     full = discover(mom, int(n_programmes), genes, full_reference=ref, **opts)
     full.diagnostics["normalisation"] = sf_mode
-    rep = reproducibility(mom, full, strata=strata, seed=seed + 100, **opts)
+    rep = reproducibility(
+        mom,
+        full,
+        strata=strata,
+        seed=seed + 100,
+        screen_in_folds=screen_in_folds,
+        n_genes=n_genes,
+        include=include,
+        exclude=exclude,
+        species=resolved_species,
+        **opts,
+    )
     a, b = split_donors(mom, strata, subjects=subjects, seed=seed + 7)
     cell_donor = pd.Index(mom.donors).get_indexer(np.asarray(donors).astype(str))
     scores = np.full((x.shape[0], int(n_programmes)), np.nan)
@@ -1530,6 +1567,24 @@ def discover_programmes(
     with np.errstate(invalid="ignore", divide="ignore"):
         dmean = sums / cnt[:, :, None]
     technical = _technical_table(mom, full, dmean, species=resolved_species)
+    crossfit_min_cosine = (
+        [float(min(s[j] for s in halves_sim)) for j in range(int(n_programmes))]
+        if halves_sim
+        else []
+    )
+    crossfit_unreproduced = [
+        f"P{j + 1}" for j, c_val in enumerate(crossfit_min_cosine) if c_val < 0.8
+    ]
+    for j, c_val in enumerate(crossfit_min_cosine):
+        if c_val < 0.8:
+            tech_warnings.append(
+                f"P{j + 1} showed unstable cross-fit half alignment "
+                f"(min half_fit_cosine = {c_val:.3f} < 0.8); treat out-of-fold scores as unstable."
+            )
+    unreproduced = sorted(
+        set([f"P{j + 1}" for j in np.flatnonzero(rep < 0.8)] + crossfit_unreproduced),
+        key=lambda p: int(p[1:]),
+    )
     diagnostics = {
         "normalisation": sf_mode,
         "species": resolved_species,
@@ -1545,7 +1600,9 @@ def discover_programmes(
         "screen_in_folds": bool(screen_in_folds),
         "crossfit_score_corr": crossfit_corr,
         "half_fit_cosine": [np.round(s, 3).tolist() for s in halves_sim],
-        "unreproduced": [f"P{j + 1}" for j in np.flatnonzero(rep < 0.8)],
+        "crossfit_min_cosine": [round(c, 3) for c in crossfit_min_cosine],
+        "crossfit_unreproduced": crossfit_unreproduced,
+        "unreproduced": unreproduced,
         "technical_flagged": technical.programme[technical.technical_flag].tolist(),
         "warnings": tech_warnings,
     }

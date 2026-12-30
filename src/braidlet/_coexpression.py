@@ -278,7 +278,7 @@ def decompose_coexpression(
     )
 
 
-def _pair_identity_attribution(
+def _pair_identity_covs(
     p: np.ndarray,
     m: np.ndarray,
     noise_cov: np.ndarray | None,
@@ -286,19 +286,14 @@ def _pair_identity_attribution(
     k_levels: np.ndarray,
     gs: np.ndarray,
     hs: np.ndarray,
-    obs_diag: np.ndarray,
     *,
     weights: np.ndarray | None = None,
     posterior: bool = False,
-) -> tuple[list[str], np.ndarray, list[str], np.ndarray]:
-    """Exact additive per-identity A_intra_k and cross-identity A_inter_(k,l) attribution.
-
-    Guarantees ``sum_k A_intra_k == A_intra`` and ``sum_{k<l} A_inter_(k,l) == A_inter``
-    to machine precision, computed directly on ``(gs, hs)`` without allocating (K, K, G, G).
-    """
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Exact additive per-identity A_intra_k and cross-identity A_inter_(k,l) covariances."""
     n_p = len(gs)
     if n_p == 0:
-        return [], np.empty(0), [], np.empty(0)
+        return {}, {}
     d_n, k_n, _ = m.shape
     w = (
         np.full(d_n, 1.0 / d_n, dtype=np.float64)
@@ -317,11 +312,8 @@ def _pair_identity_attribution(
         if fraction_cov is not None
         else np.zeros((k_n, k_n), dtype=np.float64)
     )
-    v_safe = np.where(obs_diag > 1e-12, np.sqrt(np.maximum(obs_diag, 1e-12)), np.nan)
-    denom = v_safe[gs] * v_safe[hs]
 
-    # Exact A_intra_k for each identity k (shape K x P):
-    mc_g = mc[:, :, gs]  # (D, K, P)
+    mc_g = mc[:, :, gs]
     mc_h = mc[:, :, hs]
     cov_kk = np.einsum("d,dkp,dkp->kp", w, mc_g, mc_h)
     w_k_eff = p_bar**2 + sgn * pbar_cov.diagonal()
@@ -331,19 +323,8 @@ def _pair_identity_attribution(
     else:
         a_intra_k = w_k_eff[:, None] * cov_kk
 
-    best_k = np.argmax(np.abs(a_intra_k), axis=0)
-    top_intra_id = [str(k_levels[ki]) for ki in best_k]
-    best_intra_cov = a_intra_k[best_k, np.arange(n_p)]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        top_intra_r = best_intra_cov / denom
-
-    # Exact A_inter_(k, l) for unordered identity pairs k < l:
-    if k_n < 2:
-        return top_intra_id, top_intra_r, [""] * n_p, np.full(n_p, np.nan, dtype=np.float64)
-
-    best_inter_abs = np.full(n_p, -1.0, dtype=np.float64)
-    best_inter_cov = np.zeros(n_p, dtype=np.float64)
-    best_inter_lbl = [""] * n_p
+    intra_by_k = {str(k_levels[ki]): a_intra_k[ki] for ki in range(k_n)}
+    inter_by_pair: dict[str, np.ndarray] = {}
     for k in range(k_n):
         mk_g = mc_g[:, k, :]
         mk_h = mc_h[:, k, :]
@@ -352,18 +333,81 @@ def _pair_identity_attribution(
             cov_kl = np.einsum("d,dp,dp->p", w, mk_g, mc_h[:, l_i, :]) + np.einsum(
                 "d,dp,dp->p", w, mc_g[:, l_i, :], mk_h
             )
-            contrib = w_kl * cov_kl
-            ac = np.abs(contrib)
-            better = ac > best_inter_abs
-            if better.any():
-                lbl = f"{k_levels[k]} <-> {k_levels[l_i]}"
-                best_inter_abs[better] = ac[better]
-                best_inter_cov[better] = contrib[better]
-                for pi in np.flatnonzero(better):
-                    best_inter_lbl[pi] = lbl
-    with np.errstate(invalid="ignore", divide="ignore"):
-        top_inter_r = best_inter_cov / denom
-    return top_intra_id, top_intra_r, best_inter_lbl, top_inter_r
+            ka, kb = sorted((str(k_levels[k]), str(k_levels[l_i])))
+            inter_by_pair[f"{ka} <-> {kb}"] = w_kl * cov_kl
+    return intra_by_k, inter_by_pair
+
+
+def _select_top_attribution(
+    intra_by_k: dict[str, np.ndarray],
+    inter_by_pair: dict[str, np.ndarray],
+    n_p: int,
+    obs_diag: np.ndarray,
+    gs: np.ndarray,
+    hs: np.ndarray,
+) -> tuple[list[str], np.ndarray, list[str], np.ndarray]:
+    """Pick dominant identity and identity pair from exact covariance dictionaries."""
+    if n_p == 0:
+        return [], np.empty(0), [], np.empty(0)
+    v_safe = np.where(obs_diag > 1e-12, np.sqrt(np.maximum(obs_diag, 1e-12)), np.nan)
+    denom = v_safe[gs] * v_safe[hs]
+
+    if intra_by_k:
+        k_names = list(intra_by_k.keys())
+        mat_in = np.vstack([intra_by_k[nm] for nm in k_names])
+        best_k = np.argmax(np.abs(mat_in), axis=0)
+        top_intra_id = [k_names[ki] for ki in best_k]
+        best_intra_cov = mat_in[best_k, np.arange(n_p)]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            top_intra_r = best_intra_cov / denom
+    else:
+        top_intra_id = [""] * n_p
+        top_intra_r = np.full(n_p, np.nan, dtype=np.float64)
+
+    if inter_by_pair:
+        p_names = list(inter_by_pair.keys())
+        mat_ir = np.vstack([inter_by_pair[nm] for nm in p_names])
+        best_p = np.argmax(np.abs(mat_ir), axis=0)
+        top_inter_lbl = [p_names[pi] for pi in best_p]
+        best_inter_cov = mat_ir[best_p, np.arange(n_p)]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            top_inter_r = best_inter_cov / denom
+    else:
+        top_inter_lbl = [""] * n_p
+        top_inter_r = np.full(n_p, np.nan, dtype=np.float64)
+    return top_intra_id, top_intra_r, top_inter_lbl, top_inter_r
+
+
+def _pair_identity_attribution(
+    p: np.ndarray,
+    m: np.ndarray,
+    noise_cov: np.ndarray | None,
+    fraction_cov: np.ndarray | None,
+    k_levels: np.ndarray,
+    gs: np.ndarray,
+    hs: np.ndarray,
+    obs_diag: np.ndarray,
+    *,
+    weights: np.ndarray | None = None,
+    posterior: bool = False,
+) -> tuple[list[str], np.ndarray, list[str], np.ndarray]:
+    """Exact additive per-identity A_intra_k and cross-identity A_inter_(k,l) attribution.
+
+    Guarantees ``sum_k A_intra_k == A_intra`` and ``sum_{k<l} A_inter_(k,l) == A_inter``
+    to machine precision, computed directly on ``(gs, hs)`` without allocating (K, K, G, G).
+    """
+    intra_by_k, inter_by_pair = _pair_identity_covs(
+        p,
+        m,
+        noise_cov,
+        fraction_cov,
+        k_levels,
+        gs,
+        hs,
+        weights=weights,
+        posterior=posterior,
+    )
+    return _select_top_attribution(intra_by_k, inter_by_pair, len(gs), obs_diag, gs, hs)
 
 
 def _jackknife_coexpression(
@@ -379,13 +423,14 @@ def _jackknife_coexpression(
     subjects: np.ndarray | None = None,
     posterior: bool = False,
     store_loo: bool = False,
+    mom: dict | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray] | None, np.ndarray]:
     """Leave-one-donor/subject-out jackknife SEs over all requested pairs in bounded RAM.
 
-    Uses shifted online variance accumulators (reference = full-sample estimate) so no
-    ``(U, G, G)`` tensor is ever allocated. When ``store_loo=True`` (only when subjects
-    overlap across differential strata), also returns per-subject LOO vectors for exact
-    paired/partially-paired differential co-expression inference.
+    Refits within-stratum EB shrinkage and donor-level quadratic log-depth residualization
+    inside every leave-one-subject-out fold when ``mom`` supplies raw moments. Uses shifted
+    online variance accumulators (reference = full-sample estimate) so no ``(U, G, G)``
+    tensor is ever allocated.
     """
     n_p = len(gs)
     keys = ("r_obs", "r_C", "r_A", "r_A_intra", "r_A_inter", "r_Delta")
@@ -409,20 +454,35 @@ def _jackknife_coexpression(
     loo_store = (
         {k: np.full((u_n, n_p), np.nan, dtype=np.float64) for k in loo_keys} if store_loo else None
     )
+    need_refit = mom is not None and (bool(mom.get("eb_shrink")) or bool(mom.get("adjust_depth")))
 
     for idx_u, su in enumerate(uniq_u):
         keep = subj_arr != su
         if int(keep.sum()) < 2:
             continue
         w_k = None if weights is None else weights[keep]
-        est = decompose_coexpression(
-            p[keep],
-            m[keep],
-            noise_cov[keep],
-            fraction_cov[keep],
-            weights=w_k,
-            posterior=posterior,
-        )
+        if need_refit:
+            lt_k = None if mom["raw_don_lt"] is None else mom["raw_don_lt"][keep]
+            p_k, m_k, nc_k, fc_k, _ = _finalize_stratum_moments(
+                mom["counts"][keep],
+                mom["raw_means"][keep],
+                mom["raw_noise_cov"][keep],
+                mom["raw_vars_diag"][keep],
+                lt_k,
+                min_cells=int(mom["min_cells"]),
+                eb_shrink=bool(mom["eb_shrink"]),
+                adjust_depth=bool(mom["adjust_depth"]),
+            )
+            est = decompose_coexpression(p_k, m_k, nc_k, fc_k, weights=w_k, posterior=posterior)
+        else:
+            est = decompose_coexpression(
+                p[keep],
+                m[keep],
+                noise_cov[keep],
+                fraction_cov[keep],
+                weights=w_k,
+                posterior=posterior,
+            )
         for k in keys:
             val = est[k][gs, hs]
             ok = np.isfinite(val) & np.isfinite(refs[k])
@@ -481,19 +541,36 @@ def _jackknife_pooled_batches(
         else:
             subj_arr = np.asarray(subj_b).astype(str)
             uniq_u = np.unique(subj_arr)
+        need_refit = bool(mom_b.get("eb_shrink")) or bool(mom_b.get("adjust_depth"))
         for su in uniq_u:
             keep = subj_arr != su
             if int(keep.sum()) < 2:
                 continue
             w_k = None if w_b is None else w_b[keep]
-            est_loo_b = decompose_coexpression(
-                mom_b["props"][keep],
-                mom_b["means"][keep],
-                mom_b["noise_cov"][keep],
-                mom_b["fraction_cov"][keep],
-                weights=w_k,
-                posterior=posterior,
-            )
+            if need_refit:
+                lt_k = None if mom_b["raw_don_lt"] is None else mom_b["raw_don_lt"][keep]
+                p_k, m_k, nc_k, fc_k, _ = _finalize_stratum_moments(
+                    mom_b["counts"][keep],
+                    mom_b["raw_means"][keep],
+                    mom_b["raw_noise_cov"][keep],
+                    mom_b["raw_vars_diag"][keep],
+                    lt_k,
+                    min_cells=int(mom_b["min_cells"]),
+                    eb_shrink=bool(mom_b["eb_shrink"]),
+                    adjust_depth=bool(mom_b["adjust_depth"]),
+                )
+                est_loo_b = decompose_coexpression(
+                    p_k, m_k, nc_k, fc_k, weights=w_k, posterior=posterior
+                )
+            else:
+                est_loo_b = decompose_coexpression(
+                    mom_b["props"][keep],
+                    mom_b["means"][keep],
+                    mom_b["noise_cov"][keep],
+                    mom_b["fraction_cov"][keep],
+                    weights=w_k,
+                    posterior=posterior,
+                )
             loo_cov = {
                 ck: (cov_sum[ck] - u_b * est_b[ck] + (u_b - 1.0) * est_loo_b[ck])
                 / max(u_tot - 1.0, 1.0)
@@ -683,43 +760,72 @@ def _extract_feature_matrix(
     return out, set_names, log_totals
 
 
-def _residualize_within_identity(
-    x_mat: np.ndarray,
-    samples: np.ndarray,
-    identities: np.ndarray,
-    strata: np.ndarray,
-    log_totals: np.ndarray,
-) -> np.ndarray:
-    """Remove donor-level log-library depth (linear + quadratic) within each (stratum, identity).
+def _finalize_stratum_moments(
+    counts_k: np.ndarray,
+    raw_means: np.ndarray,
+    raw_noise_cov: np.ndarray,
+    raw_vars_diag: np.ndarray,
+    raw_don_lt: np.ndarray | None,
+    *,
+    min_cells: int,
+    eb_shrink: bool,
+    adjust_depth: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict | None]:
+    """Apply donor-level quadratic log-depth residualization and optional EB shrinkage.
 
-    Operates on donor-identity mean log-library depth so within-donor cell covariance
-    (``noise_cov``) and per-identity baseline means (composition ``C``) are preserved exactly
-    while eliminating Jensen ``log1p`` depth curvature from ``r_A``.
+    Operates directly on sufficient donor x identity moments so leave-one-subject-out
+    jackknife folds refit both depth regression and EB hyperparameters in O(D K G^2)
+    without rescanning cells.
     """
-    out = x_mat.copy()
-    df_dk = pd.DataFrame({"s": strata, "d": samples, "k": identities, "lt": log_totals}, copy=False)
-    don_lt = df_dk.groupby(["s", "d", "k"], sort=False)["lt"].transform("mean").to_numpy(float)
-    for strat in pd.unique(strata):
-        s_mask = strata == strat
-        for ident in pd.unique(identities[s_mask]):
-            sel = s_mask & (identities == ident)
-            n_don = int(pd.unique(samples[sel]).size)
+    n_dk, n_k, _ = raw_means.shape
+    means_cur = raw_means.copy()
+    if adjust_depth and raw_don_lt is not None:
+        for ki in range(n_k):
+            ok = (counts_k[:, ki] > 0) & np.isfinite(raw_don_lt[:, ki])
+            n_don = int(ok.sum())
             if n_don < 4:
                 continue
-            z = don_lt[sel]
-            zc = z - z.mean()
-            if float(zc @ zc) <= 1e-12:
+            w_n = counts_k[ok, ki].astype(np.float64)
+            w_sum = float(w_n.sum())
+            if w_sum <= 0.0:
+                continue
+            z = raw_don_lt[ok, ki]
+            zc = z - float(np.sum(w_n * z) / w_sum)
+            if float(np.sum(w_n * zc * zc)) <= 1e-12:
                 continue
             if n_don >= 6:
                 z2 = zc * zc
-                z2 = z2 - z2.mean()
+                z2 = z2 - float(np.sum(w_n * z2) / w_sum)
                 design = np.column_stack([zc, z2])
             else:
                 design = zc[:, None]
-            blk = out[sel]
-            beta, *_ = np.linalg.lstsq(design, blk, rcond=None)
-            out[sel] = blk - design @ beta
-    return out
+            sw = np.sqrt(w_n)
+            y_k = means_cur[ok, ki]
+            beta, *_ = np.linalg.lstsq(design * sw[:, None], y_k * sw[:, None], rcond=None)
+            means_cur[ok, ki] = y_k - design @ beta
+
+    if eb_shrink:
+        props, means_out, vars_eb, fc, shrink_info = _eb_shrink_stratum(
+            counts_k, means_cur, raw_vars_diag, min_cells=min_cells
+        )
+        noise_cov_out = np.empty_like(raw_noise_cov)
+        for di in range(n_dk):
+            for ki in range(n_k):
+                sd_eb = np.sqrt(np.maximum(vars_eb[di, ki], 0.0))
+                if counts_k[di, ki] < 2:
+                    noise_cov_out[di, ki] = np.diag(vars_eb[di, ki])
+                else:
+                    raw_d = np.diag(raw_noise_cov[di, ki])
+                    pos_d = raw_d > 1e-18
+                    inv_sd = np.where(pos_d, 1.0 / np.sqrt(np.maximum(raw_d, 1e-18)), 0.0)
+                    corr_dk = raw_noise_cov[di, ki] * np.outer(inv_sd, inv_sd)
+                    np.fill_diagonal(corr_dk, 1.0)
+                    noise_cov_out[di, ki] = corr_dk * np.outer(sd_eb, sd_eb)
+        return props, means_out, noise_cov_out, fc, shrink_info
+
+    props = counts_k / counts_k.sum(axis=1, keepdims=True)
+    fc = fraction_covariance(counts_k)
+    return props, means_cur, raw_noise_cov, fc, None
 
 
 def _stratum_moments_cov(
@@ -729,6 +835,8 @@ def _stratum_moments_cov(
     *,
     min_cells: int,
     eb_shrink: bool,
+    log_totals: np.ndarray | None = None,
+    adjust_depth: bool = False,
 ) -> dict:
     """Compute donor x identity counts, means (D, K, G), and noise cov (D, K, G, G)."""
     d_levels, d_idx = np.unique(samples, return_inverse=True)
@@ -751,49 +859,44 @@ def _stratum_moments_cov(
     d_ok = d_map[ok_c]
     k_ok = k_idx[ok_c]
     x_ok = x_mat[ok_c]
+    lt_ok = None if log_totals is None else log_totals[ok_c]
 
-    means = np.full((n_dk, n_k, n_g), np.nan, dtype=np.float64)
-    noise_cov = np.zeros((n_dk, n_k, n_g, n_g), dtype=np.float64)
-    vars_diag = np.full((n_dk, n_k, n_g), np.nan, dtype=np.float64)
+    raw_means = np.full((n_dk, n_k, n_g), np.nan, dtype=np.float64)
+    raw_noise_cov = np.zeros((n_dk, n_k, n_g, n_g), dtype=np.float64)
+    raw_vars_diag = np.full((n_dk, n_k, n_g), np.nan, dtype=np.float64)
+    raw_don_lt = np.full((n_dk, n_k), np.nan, dtype=np.float64) if lt_ok is not None else None
 
     for di in range(n_dk):
         sel_d = d_ok == di
         kd = k_ok[sel_d]
         xd = x_ok[sel_d]
+        ltd = None if lt_ok is None else lt_ok[sel_d]
         for ki in range(n_k):
-            xdk = xd[kd == ki]
+            sel_k = kd == ki
+            xdk = xd[sel_k]
             nk = len(xdk)
             if nk == 0:
                 continue
             mu = xdk.mean(axis=0)
-            means[di, ki] = mu
+            raw_means[di, ki] = mu
+            if raw_don_lt is not None and ltd is not None:
+                raw_don_lt[di, ki] = float(np.mean(ltd[sel_k]))
             if nk >= 2:
                 xc = xdk - mu[None, :]
                 cov_dk = (xc.T @ xc) / (nk * (nk - 1))
-                noise_cov[di, ki] = cov_dk
-                vars_diag[di, ki] = np.diag(cov_dk)
+                raw_noise_cov[di, ki] = cov_dk
+                raw_vars_diag[di, ki] = np.diag(cov_dk)
 
-    shrink_info = None
-    if eb_shrink:
-        props, means, vars_eb, fc, shrink_info = _eb_shrink_stratum(
-            counts_k, means, vars_diag, min_cells=min_cells
-        )
-        # Preserve empirical within-cell correlations scaled to exact EB posterior variances.
-        for di in range(n_dk):
-            for ki in range(n_k):
-                sd_eb = np.sqrt(np.maximum(vars_eb[di, ki], 0.0))
-                if counts_k[di, ki] < 2:
-                    noise_cov[di, ki] = np.diag(vars_eb[di, ki])
-                else:
-                    raw_d = np.diag(noise_cov[di, ki])
-                    pos_d = raw_d > 1e-18
-                    inv_sd = np.where(pos_d, 1.0 / np.sqrt(np.maximum(raw_d, 1e-18)), 0.0)
-                    corr_dk = noise_cov[di, ki] * np.outer(inv_sd, inv_sd)
-                    np.fill_diagonal(corr_dk, 1.0)
-                    noise_cov[di, ki] = corr_dk * np.outer(sd_eb, sd_eb)
-    else:
-        props = counts_k / counts_k.sum(axis=1, keepdims=True)
-        fc = fraction_covariance(counts_k)
+    props, means, noise_cov, fc, shrink_info = _finalize_stratum_moments(
+        counts_k,
+        raw_means,
+        raw_noise_cov,
+        raw_vars_diag,
+        raw_don_lt,
+        min_cells=min_cells,
+        eb_shrink=eb_shrink,
+        adjust_depth=bool(adjust_depth and raw_don_lt is not None),
+    )
 
     return {
         "donors": d_kept,
@@ -804,6 +907,13 @@ def _stratum_moments_cov(
         "noise_cov": noise_cov,
         "fraction_cov": fc,
         "shrink_info": shrink_info,
+        "raw_means": raw_means,
+        "raw_noise_cov": raw_noise_cov,
+        "raw_vars_diag": raw_vars_diag,
+        "raw_don_lt": raw_don_lt,
+        "min_cells": int(min_cells),
+        "eb_shrink": bool(eb_shrink),
+        "adjust_depth": bool(adjust_depth and raw_don_lt is not None),
     }
 
 
@@ -983,10 +1093,6 @@ def coexpression(
         max_features=max_features,
     )
     depth_adjusted = bool(adjust_depth and log_totals is not None)
-    if depth_adjusted:
-        x_feat = _residualize_within_identity(
-            x_feat, samples_all, idents_all, strata_all, log_totals
-        )
     n_g = len(feat_names)
     name_to_i = {nm: i for i, nm in enumerate(feat_names)}
     if parsed_pairs is not None:
@@ -1033,6 +1139,12 @@ def coexpression(
     stratum_diag: dict[str, dict] = {}
     stratum_jk_meta: dict[str, dict] = {}
     warnings_out: list[str] = []
+    if batch_key is not None and batch_mode == "block":
+        warnings_out.append(
+            "batch_mode='block' blocks only delta_perm_p across batches; r_obs, r_C, r_A, "
+            "and r_Delta are unadjusted for batch confounding. Pass batch_mode='pool' for "
+            "within-batch covariance pooling."
+        )
 
     def _subject_weights(d_kept_arr):
         if sample_subj is None or len(d_kept_arr) == 0:
@@ -1060,12 +1172,15 @@ def coexpression(
             n_indep_tot = 0
             for bv in pd.unique(b_vals):
                 b_mask = mask & (batches_all == bv)
+                lt_b = None if log_totals is None else log_totals[b_mask]
                 mom_b = _stratum_moments_cov(
                     x_feat[b_mask],
                     samples_all[b_mask],
                     idents_all[b_mask],
                     min_cells=min_cells,
                     eb_shrink=eb_shrink,
+                    log_totals=lt_b,
+                    adjust_depth=depth_adjusted,
                 )
                 d_b = mom_b["donors"]
                 subj_b, n_u_b, w_b = _subject_weights(d_b)
@@ -1108,20 +1223,32 @@ def coexpression(
             )
             loo_store = None
             uniq_u = np.arange(n_indep_tot).astype(str)
-            # Use largest batch's identity attribution as representative under batch pooling.
-            lead_i = int(np.argmax(wb))
-            lead_mom, lead_w, _ = batch_moms[lead_i]
-            top_intra_id, top_intra_r, top_inter_lbl, top_inter_r = _pair_identity_attribution(
-                lead_mom["props"],
-                lead_mom["means"],
-                lead_mom["noise_cov"],
-                lead_mom["fraction_cov"],
-                lead_mom["identities"],
-                gs,
-                hs,
-                np.diag(res["obs"]),
-                weights=lead_w,
-                posterior=eb_shrink,
+            # Pool exact additive per-identity and cross-identity covariances across ALL batches.
+            pooled_intra: dict[str, np.ndarray] = {}
+            pooled_inter: dict[str, np.ndarray] = {}
+            for i_b, (mom_b, w_b, _) in enumerate(batch_moms):
+                in_b, ir_b = _pair_identity_covs(
+                    mom_b["props"],
+                    mom_b["means"],
+                    mom_b["noise_cov"],
+                    mom_b["fraction_cov"],
+                    mom_b["identities"],
+                    gs,
+                    hs,
+                    weights=w_b,
+                    posterior=eb_shrink,
+                )
+                wt_i = float(wb[i_b])
+                for k_nm, vec in in_b.items():
+                    pooled_intra[k_nm] = (
+                        pooled_intra[k_nm] + wt_i * vec if k_nm in pooled_intra else wt_i * vec
+                    )
+                for p_nm, vec in ir_b.items():
+                    pooled_inter[p_nm] = (
+                        pooled_inter[p_nm] + wt_i * vec if p_nm in pooled_inter else wt_i * vec
+                    )
+            top_intra_id, top_intra_r, top_inter_lbl, top_inter_r = _select_top_attribution(
+                pooled_intra, pooled_inter, len(gs), np.diag(res["obs"]), gs, hs
             )
             perm_p_map: dict[tuple[int, int], float] = {}
             n_don_s = n_samples_tot
@@ -1129,12 +1256,15 @@ def coexpression(
             n_batches_used = len(batch_ests)
             shrink_info = {"batches_pooled": n_batches_used}
         else:
+            lt_s = None if log_totals is None else log_totals[mask]
             mom = _stratum_moments_cov(
                 x_feat[mask],
                 samples_all[mask],
                 idents_all[mask],
                 min_cells=min_cells,
                 eb_shrink=eb_shrink,
+                log_totals=lt_s,
+                adjust_depth=depth_adjusted,
             )
             d_kept = mom["donors"]
             subj_s, n_indep, w_s = _subject_weights(d_kept)
@@ -1164,6 +1294,7 @@ def coexpression(
                 subjects=subj_s,
                 posterior=eb_shrink,
                 store_loo=need_diff_loo,
+                mom=mom,
             )
             top_intra_id, top_intra_r, top_inter_lbl, top_inter_r = _pair_identity_attribution(
                 mom["props"],
