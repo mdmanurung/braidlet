@@ -85,15 +85,15 @@ PAGE_MM = {"single": 89, "double": 183}
 PAL_CONTRAST = {
     "Bulk t-test": "#666666",
     "Total shift": "#1A1A1A",
-    "Composition (indirect)": "#0072B2",
-    "Activity (direct)": "#E69F00",
+    "Shapley comp.": "#0072B2",
+    "Shapley activity": "#E69F00",
     "Interaction shift": "#AA3377",
 }
 SHAPE_CONTRAST = {
     "Bulk t-test": "x",
     "Total shift": "o",
-    "Composition (indirect)": "s",
-    "Activity (direct)": "^",
+    "Shapley comp.": "s",
+    "Shapley activity": "^",
     "Interaction shift": "D",
 }
 
@@ -111,12 +111,12 @@ SHAPE_EB = {
 }
 
 PAL_COEXP = {
-    "True co-reg. TPR": "#009E73",
+    "Intra-lin. co-var. TPR": "#009E73",
     "Comp. marker FPR": "#0072B2",
     "Depth-null FPR": "#D55E00",
 }
 SHAPE_COEXP = {
-    "True co-reg. TPR": "^",
+    "Intra-lin. co-var. TPR": "^",
     "Comp. marker FPR": "s",
     "Depth-null FPR": "D",
 }
@@ -250,8 +250,8 @@ def render_fig_b1(bench_dir: Path) -> None:
     term_map = {
         "bulk_ttest_rej05": "Bulk t-test",
         "total_rej05": "Total shift",
-        "composition_rej05": "Composition (indirect)",
-        "activity_rej05": "Activity (direct)",
+        "composition_rej05": "Shapley comp.",
+        "activity_rej05": "Shapley activity",
         "interaction_shift_rej05": "Interaction shift",
     }
     long_a["term"] = pd.Categorical(
@@ -352,14 +352,15 @@ def render_fig_b1(bench_dir: Path) -> None:
     # Panel c: Co-expression de-confounding vs bulk/single-lineage/cell-level Pearson
     co = pd.read_csv(bench_dir / "nb_coexpression_benchmark.csv")
 
-    def _auc(prefix: str) -> float:
-        return float(co.loc[co["method"].str.startswith(prefix), "auroc_mean"].iloc[0])
+    def _auc(exact_name: str) -> float:
+        return float(co.loc[co["method"] == exact_name, "auroc_mean"].iloc[0])
 
     short_m = {
-        "braidlet (r_A, depth-adj)": f"braidlet\n(AUC {_auc('braidlet'):.2f})",
-        "Bulk pseudobulk Pearson": f"Bulk PB\n(AUC {_auc('Bulk'):.2f})",
-        "Single-lineage K0 Pearson": f"Lin. K0\n(AUC {_auc('Single'):.2f})",
-        "Cell-level Pearson (|r|>=0.25)": f"Cell-lvl\n(AUC {_auc('Cell'):.2f})",
+        "braidlet (r_A, depth-adj)": f"braidlet\n({_auc('braidlet (r_A, depth-adj)'):.2f})",
+        "Bulk pseudobulk Pearson": f"Bulk PB\n({_auc('Bulk pseudobulk Pearson'):.2f})",
+        "Single-lineage K0 Pearson": f"K0 raw\n({_auc('Single-lineage K0 Pearson'):.2f})",
+        "Single-lineage K0 (depth-adj)": f"K0 adj.\n({_auc('Single-lineage K0 (depth-adj)'):.2f})",
+        "Cell-level Pearson (BH FDR)": f"Cell-lvl\n({_auc('Cell-level Pearson (BH FDR)'):.2f})",
     }
     co["m_short"] = pd.Categorical(
         co["method"].map(short_m), categories=list(short_m.values()), ordered=True
@@ -372,7 +373,7 @@ def render_fig_b1(bench_dir: Path) -> None:
         value_name="rate",
     )
     r_map = {
-        "tpr_regulatory": "True co-reg. TPR",
+        "tpr_regulatory": "Intra-lin. co-var. TPR",
         "fpr_compositional": "Comp. marker FPR",
         "fpr_depth_null": "Depth-null FPR",
     }
@@ -426,7 +427,7 @@ def render_fig_b2(bench_dir: Path) -> None:
     sim_fac = fac[fac["dataset"].str.startswith("Sim")].copy()
     sim_fac["tool"] = np.where(sim_fac["method"].str.startswith("braidlet"), "braidlet", "MOFA2")
     sim_fac["regime"] = [
-        f"Balanced\n({f * 100:.0f}% <2 cells)"
+        f"Balanced\n({f * 100:.1f}% <2 cells)"
         if "Balanced" in ds
         else f"Sparse\n({f * 100:.0f}% <2 cells)"
         for ds, f in zip(sim_fac["dataset"], sim_fac["sparse_lt2_frac"], strict=True)
@@ -540,8 +541,8 @@ def render_fig_b2(bench_dir: Path) -> None:
             x=2.0,
             y=1.10,
             label=(
-                f"pertpy Milo Mono DA: {milo_row['da_mono_detected'] * 100:.0f}% nhoods "
-                f"(0 gene DE) | braidlet joint cancel: {bl_cancel_rate * 100:.0f}%"
+                f"Milo Mono DA (SpatialFDR<0.10): {milo_row['da_mono_detected'] * 100:.0f}% "
+                f"| braidlet joint cancel: {bl_cancel_rate * 100:.0f}%"
             ),
             size=FONT_PT["tiny"] + 0.1,
             colour="#333333",
@@ -599,7 +600,7 @@ def render_fig_b2(bench_dir: Path) -> None:
             "text",
             x=float(lin["braidlet_clr_shift"].max()) + 0.14,
             y=float(lin["milo_median_logFC"].min()) - 0.12,
-            label=f"Pearson r = {r_mc:.2f} (p = {p_mc:.3g})\nSize = PyDESeq2 DE genes",
+            label=f"Pearson r = {r_mc:.2f} (p = {p_mc:.3g})\nSize = PyDESeq2 DE (|lfc|>=0.5)",
             ha="right",
             size=FONT_PT["tiny"] + 0.5,
             colour="#222222",
