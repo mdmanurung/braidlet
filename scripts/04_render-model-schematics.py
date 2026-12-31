@@ -130,7 +130,9 @@ def _node(
         (cx, cy), 2 * rx, 2 * ry, facecolor=fc, edgecolor=ec, linewidth=lw, linestyle=ls, zorder=5
     )
     ax.add_patch(ell)
-    ax.text(cx, cy, label, ha="center", va="center", fontsize=fs, color=tc, fontweight="bold", zorder=6)
+    ax.text(
+        cx, cy, label, ha="center", va="center", fontsize=fs, color=tc, fontweight="bold", zorder=6
+    )
 
 
 def _arrow(
@@ -183,7 +185,8 @@ def render_tasks_overview(out_path: Path) -> None:
     ax.text(
         0.5,
         0.912,
-        "Zero upstream pseudobulking  |  Extract-and-detach streaming (<1.5 GiB on 1.25M cells)  |  6 top-level exports",
+        "Zero upstream pseudobulking  |  Extract-and-detach streaming "
+        "(<1.5 GiB on 1.25M cells)  |  6 top-level exports",
         ha="center",
         va="center",
         fontsize=6.5,
@@ -196,7 +199,10 @@ def render_tasks_overview(out_path: Path) -> None:
     ax.text(
         0.145,
         0.75,
-        "Raw AnnData / backed='r' HDF5\n+ CellTypeTree (1 to 5+ tiers)\n+ gene_sets / DonorProgrammes /\n   scores_obsm / scores_obs",
+        "Raw AnnData / backed='r' HDF5\n"
+        "+ CellTypeTree (1 to 5+ tiers)\n"
+        "+ gene_sets / DonorProgrammes /\n"
+        "   scores_obsm / scores_obs",
         ha="center",
         va="center",
         fontsize=6.2,
@@ -207,7 +213,10 @@ def render_tasks_overview(out_path: Path) -> None:
     ax.text(
         0.145,
         0.54,
-        "Single-Pass Chan Merge\n(counts, sums, SSE, sum_inv_lib)\n\nExact Parallel-Axis Roll-Up\nLeaves -> All Ancestors (<1 ms)",
+        "Single-Pass Chan Merge\n"
+        "(counts, sums, SSE, sum_inv_lib)\n\n"
+        "Exact Parallel-Axis Roll-Up\n"
+        "Leaves -> All Ancestors (<1 ms)",
         ha="center",
         va="center",
         fontsize=5.9,
@@ -218,7 +227,11 @@ def render_tasks_overview(out_path: Path) -> None:
     ax.text(
         0.145,
         0.255,
-        "Exogenous Level-1 Variance\n$v_{sc} = (\\hat{a}_c \\overline{\\ell^{-1}}_{sc} + \\hat{b}_c) / n_{sc}$\n\nRetains $n_{sc}=1$ singletons\nZero donor SSE endogeneity\nImmutable save() / load()",
+        "Exogenous Level-1 Variance\n"
+        "$v_{sc} = (\\hat{a}_c \\overline{\\ell^{-1}}_{sc} + \\hat{b}_c) / n_{sc}$\n\n"
+        "Retains $n_{sc}=1$ singletons\n"
+        "Zero donor SSE endogeneity\n"
+        "Immutable save() / load()",
         ha="center",
         va="center",
         fontsize=5.8,
@@ -249,7 +262,8 @@ def render_tasks_overview(out_path: Path) -> None:
         "$\\theta_{s,P} = B_P^\\top x_s + g_{g(s),P} + \\epsilon_{s,P}$\n"
         "Woodbury Laplace-EM: (1|donor) & (1|batch)\n"
         "Louis $H_{\\mathrm{obs}}$ SEs + eigenspace cubature\n"
-        "$\\rightarrow$ Exact simplex $(\\hat\\pi_s, \\hat V_{\\pi,s})$, $\\sum \\pi_{sc} \\equiv 1$",
+        "$\\rightarrow$ Exact simplex $(\\hat\\pi_s, \\hat V_{\\pi,s})$, "
+        "$\\sum \\pi_{sc} \\equiv 1$",
         ha="center",
         va="center",
         fontsize=5.6,
@@ -272,7 +286,8 @@ def render_tasks_overview(out_path: Path) -> None:
     ax.text(
         0.49,
         0.268,
-        "$\\mu_{sc} = \\mu_{0,c} + \\gamma_c \\xi_s + \\sum_{a\\in\\mathrm{anc}} \\eta_{s,a} + \\delta_{sc}$\n"
+        "$\\mu_{sc} = \\mu_{0,c} + \\gamma_c \\xi_s "
+        "+ \\sum_{a\\in\\mathrm{anc}} \\eta_{s,a} + \\delta_{sc}$\n"
         "Exact $O(L)$ / $O(M m^3)$ Matrix Tree-BP + Woodbury\n"
         "Chung barrier ($\\tau_c^2>0$), co-obs & $N_{\\mathrm{eff}}^{\\mathrm{top}} \\geq 2.2$\n"
         "REML (1|batch) LTV BLUP (no small-batch deflation)\n"
@@ -289,16 +304,59 @@ def render_tasks_overview(out_path: Path) -> None:
     _pill(ax, 0.845, 0.835, 0.23, 0.052, "ONE Braidlet OBJECT", fc=COL_PURP)
 
     cards = [
-        ("m.variance(tier='all')", "Exact $V_{\\mathrm{obs}}=C+A+I+\\Delta$\nIdentical across tiers (<1e-12)", COL_COMP, 0.675),
-        ("m.contrast(exposure)", "Adaptive frontier F + P::other\nZero DE leakage; Louis wild boot", COL_ACT, 0.535),
-        ("m.telescoping()", "Parent shift = intrinsic + turnover\nExact bottom-up closure (<1e-12)", COL_DELTA, 0.395),
-        ("m.annotation_audit(adata)", "4-mode chunked QC (<29 MiB)\nBleed bounds + advisory F_qc", COL_INT, 0.255),
-        ("m.bridge(...) & bl.pl.*", "PyDESeq2, crumblr, Milo, LEMUR\n6 unified Okabe-Ito plots", COL_PURP, 0.125),
+        (
+            "m.variance(tier='all')",
+            "Exact $V_{\\mathrm{obs}}=C+A+I+\\Delta$\nIdentical across tiers (<1e-12)",
+            COL_COMP,
+            0.675,
+        ),
+        (
+            "m.contrast(exposure)",
+            "Adaptive frontier F + P::other\nZero DE leakage; Louis wild boot",
+            COL_ACT,
+            0.535,
+        ),
+        (
+            "m.telescoping()",
+            "Parent shift = intrinsic + turnover\nExact bottom-up closure (<1e-12)",
+            COL_DELTA,
+            0.395,
+        ),
+        (
+            "m.annotation_audit(adata)",
+            "4-mode chunked QC (<29 MiB)\nBleed bounds + advisory F_qc",
+            COL_INT,
+            0.255,
+        ),
+        (
+            "m.bridge(...) & bl.pl.*",
+            "PyDESeq2, crumblr, Milo, LEMUR\n6 unified Okabe-Ito plots",
+            COL_PURP,
+            0.125,
+        ),
     ]
     for title, desc, col, y0 in cards:
         _box(ax, 0.73, y0, 0.23, 0.115, fc="#FFFFFF", ec=col, lw=0.85, rad=0.008)
-        ax.text(0.845, y0 + 0.085, title, ha="center", va="center", fontsize=6.1, fontweight="bold", color=col)
-        ax.text(0.845, y0 + 0.036, desc, ha="center", va="center", fontsize=5.5, color=COL_DARK, linespacing=1.22)
+        ax.text(
+            0.845,
+            y0 + 0.085,
+            title,
+            ha="center",
+            va="center",
+            fontsize=6.1,
+            fontweight="bold",
+            color=col,
+        )
+        ax.text(
+            0.845,
+            y0 + 0.036,
+            desc,
+            ha="center",
+            va="center",
+            fontsize=5.5,
+            color=COL_DARK,
+            linespacing=1.22,
+        )
 
     # Connecting arrows
     _arrow(ax, 0.27, 0.62, 0.34, 0.62, color=COL_COMP, lw=1.2)
@@ -309,7 +367,8 @@ def render_tasks_overview(out_path: Path) -> None:
     ax.text(
         0.5,
         0.04,
-        "API: bl.fit()  |  Braidlet  |  DonorProgrammes  |  bl.simulate()  |  bl.pl  |  bl.tl    (0 new core dependencies)",
+        "API: bl.fit()  |  Braidlet  |  DonorProgrammes  |  bl.simulate()  |  "
+        "bl.pl  |  bl.tl    (0 new core dependencies)",
         ha="center",
         va="center",
         fontsize=6.2,
@@ -335,7 +394,8 @@ def render_tree_bhdm_model(out_path: Path) -> None:
     ax.text(
         0.5,
         0.916,
-        "Jointly models compositional counts and cell-level scores across multi-tier cell ontologies with exact tier-invariant V_obs conservation",
+        "Jointly models compositional counts and cell-level scores across multi-tier cell "
+        "ontologies with exact tier-invariant V_obs conservation",
         ha="center",
         va="center",
         fontsize=6.3,
@@ -346,13 +406,34 @@ def render_tree_bhdm_model(out_path: Path) -> None:
     _box(ax, 0.02, 0.32, 0.46, 0.56, fc=BG_BLUE, ec=COL_COMP, lw=1.1)
     _pill(ax, 0.25, 0.85, 0.36, 0.044, "COMPOSITION: TREE-LOGISTIC-NORMAL", fc=COL_COMP)
     _box(ax, 0.04, 0.35, 0.42, 0.45, fc="#FFFFFF", ec=COL_COMP, lw=0.75, ls="--")
-    ax.text(0.445, 0.37, "Samples s = 1..S", ha="right", va="bottom", fontsize=5.8, color=COL_COMP, style="italic")
+    ax.text(
+        0.445,
+        0.37,
+        "Samples s = 1..S",
+        ha="right",
+        va="bottom",
+        fontsize=5.8,
+        color=COL_COMP,
+        style="italic",
+    )
 
     _node(ax, 0.12, 0.72, 0.052, 0.045, "$x_s, g(s)$", fc="#E8EEF5", ec=COL_DARK, fs=6.2)
     _node(ax, 0.26, 0.72, 0.055, 0.045, "$\\theta_{s,P}$", fc="#FFFFFF", ec=COL_COMP, fs=7.0)
     _node(ax, 0.39, 0.72, 0.055, 0.045, "$w_{s,\\cdot|P}$", fc="#FFFFFF", ec=COL_COMP, fs=6.5)
-    _node(ax, 0.26, 0.54, 0.058, 0.045, "$n_{s,\\mathcal{C}(P)}$", fc="#D6E8F8", ec=COL_COMP, fs=6.4)
-    _node(ax, 0.39, 0.54, 0.055, 0.045, "$(\\hat\\pi_s, \\hat V_{\\pi,s})$", fc=BG_BLUE, ec=COL_COMP, fs=5.8)
+    _node(
+        ax, 0.26, 0.54, 0.058, 0.045, "$n_{s,\\mathcal{C}(P)}$", fc="#D6E8F8", ec=COL_COMP, fs=6.4
+    )
+    _node(
+        ax,
+        0.39,
+        0.54,
+        0.055,
+        0.045,
+        "$(\\hat\\pi_s, \\hat V_{\\pi,s})$",
+        fc=BG_BLUE,
+        ec=COL_COMP,
+        fs=5.8,
+    )
 
     _arrow(ax, 0.172, 0.72, 0.205, 0.72, color=COL_COMP)
     _arrow(ax, 0.315, 0.72, 0.335, 0.72, color=COL_COMP)
@@ -362,8 +443,10 @@ def render_tree_bhdm_model(out_path: Path) -> None:
         0.25,
         0.425,
         "Internal node $P$ ($b_P \\geq 2$ children, Helmert $Q_P$):\n"
-        "$w_{s,\\cdot|P} = \\mathrm{softmax}(Q_P \\theta_{s,P}),\\;\\; \\theta_{s,P} \\sim \\mathcal{N}(B_P^\\top x_s + g_{g(s),P}, \\Sigma_P)$\n"
-        "Leaf mixture along tree path: $\\pi_{sc} = \\prod_{P \\in \\mathrm{anc}} w_{s, \\mathrm{ch}(P,c)|P}$",
+        "$w_{s,\\cdot|P} = \\mathrm{softmax}(Q_P \\theta_{s,P}),\\;\\; "
+        "\\theta_{s,P} \\sim \\mathcal{N}(B_P^\\top x_s + g_{g(s),P}, \\Sigma_P)$\n"
+        "Leaf mixture along tree path: "
+        "$\\pi_{sc} = \\prod_{P \\in \\mathrm{anc}} w_{s, \\mathrm{ch}(P,c)|P}$",
         ha="center",
         va="center",
         fontsize=5.55,
@@ -375,7 +458,16 @@ def render_tree_bhdm_model(out_path: Path) -> None:
     _box(ax, 0.52, 0.32, 0.46, 0.56, fc=BG_AMBER, ec=COL_ACT, lw=1.1)
     _pill(ax, 0.75, 0.85, 0.38, 0.044, "ACTIVITY: GLOBAL + BRANCH + LEAF TREE-BP", fc="#C48200")
     _box(ax, 0.54, 0.35, 0.42, 0.45, fc="#FFFFFF", ec=COL_ACT, lw=0.75, ls="--")
-    ax.text(0.945, 0.37, "Samples s, Leaves c", ha="right", va="bottom", fontsize=5.8, color="#A66D00", style="italic")
+    ax.text(
+        0.945,
+        0.37,
+        "Samples s, Leaves c",
+        ha="right",
+        va="bottom",
+        fontsize=5.8,
+        color="#A66D00",
+        style="italic",
+    )
 
     _node(ax, 0.61, 0.73, 0.045, 0.042, "$\\gamma_c \\xi_s$", fc=BG_ORANGE, ec=COL_DELTA, fs=6.3)
     _node(ax, 0.75, 0.73, 0.048, 0.042, "$\\eta_{s,a}$", fc=BG_PURP, ec=COL_PURP, fs=6.5)
@@ -392,9 +484,12 @@ def render_tree_bhdm_model(out_path: Path) -> None:
     ax.text(
         0.75,
         0.435,
-        "$\\bar{y}_{sc} | \\mu_{sc} \\sim \\mathcal{N}(\\mu_{sc}, v_{sc}),\\;\\; \\mu_{sc} = \\mu_{0,c} + \\gamma_c \\xi_s + \\sum_{a\\in\\mathrm{anc}} \\eta_{s,a} + \\delta_{sc}$\n"
+        "$\\bar{y}_{sc} | \\mu_{sc} \\sim \\mathcal{N}(\\mu_{sc}, v_{sc}),\\;\\; "
+        "\\mu_{sc} = \\mu_{0,c} + \\gamma_c \\xi_s "
+        "+ \\sum_{a\\in\\mathrm{anc}} \\eta_{s,a} + \\delta_{sc}$\n"
         "Exchangeable $R_g(\\rho)$ for (1|donor) & (1|batch) via Matrix Tree-BP\n"
-        "Guards: Chung barrier ($\\tau_c^2>0$), co-obs ($\\omega_a^2$), BIC + $N_{\\mathrm{eff}}^{\\mathrm{top}} \\geq 2.2$",
+        "Guards: Chung barrier ($\\tau_c^2>0$), co-obs ($\\omega_a^2$), "
+        "BIC + $N_{\\mathrm{eff}}^{\\mathrm{top}} \\geq 2.2$",
         ha="center",
         va="center",
         fontsize=5.5,
@@ -404,7 +499,15 @@ def render_tree_bhdm_model(out_path: Path) -> None:
 
     # Bottom banner: Exact Bilinear Posterior Variance Closure & Tier Conservation
     _box(ax, 0.02, 0.04, 0.96, 0.22, fc=BG_ORANGE, ec=COL_DELTA, lw=1.1)
-    _pill(ax, 0.50, 0.235, 0.56, 0.042, "EXACT BILINEAR POSTERIOR CLOSURE & MULTI-TIER CONSERVATION", fc=COL_DELTA)
+    _pill(
+        ax,
+        0.50,
+        0.235,
+        0.56,
+        0.042,
+        "EXACT BILINEAR POSTERIOR CLOSURE & MULTI-TIER CONSERVATION",
+        fc=COL_DELTA,
+    )
     _arrow(ax, 0.25, 0.32, 0.25, 0.26, color=COL_COMP, lw=1.3)
     _arrow(ax, 0.75, 0.32, 0.75, 0.26, color=COL_ACT, lw=1.3)
     ax.text(
@@ -413,7 +516,8 @@ def render_tree_bhdm_model(out_path: Path) -> None:
         "$\\mathbb{E}[\\mathrm{Var}_s(\\sum_c \\pi_{sc} \\mu_{sc}) \\mid \\mathcal{D}] = "
         "C_{\\mathrm{comp}} + A_{\\mathrm{act}} + I_{\\mathrm{int}} + \\Delta_{\\mathrm{pair}}$"
         "    (full $L \\times L$ posterior covariances $\\hat V_{\\pi,s}, \\hat V_{\\mu,s}$)\n"
-        "Bottom-up antichain aggregation conserves $V_{\\mathrm{obs}}$ identically across all tiers ($< 10^{-12}$) with exact 4-term transfer: "
+        "Bottom-up antichain aggregation conserves $V_{\\mathrm{obs}}$ identically across all "
+        "tiers ($< 10^{-12}$) with exact 4-term transfer: "
         "$\\Delta C + \\Delta A + \\Delta I + \\Delta\\Delta = 0$",
         ha="center",
         va="center",
@@ -440,7 +544,8 @@ def render_contrasts_telescoping(out_path: Path) -> None:
     ax.text(
         0.5,
         0.916,
-        "100% tissue mass conservation without cross-lineage DE leakage; Louis EM wild-cluster bootstrap gives exact 5.0% null FPR on real counts",
+        "100% tissue mass conservation without cross-lineage DE leakage; "
+        "Louis EM wild-cluster bootstrap gives exact 5.0% null FPR on real counts",
         ha="center",
         va="center",
         fontsize=6.2,
@@ -455,7 +560,9 @@ def render_contrasts_telescoping(out_path: Path) -> None:
     _node(ax, 0.25, 0.74, 0.075, 0.038, "Myeloid (P)", fc="#FFFFFF", ec=COL_PURP, fs=6.3)
     _node(ax, 0.10, 0.58, 0.062, 0.035, "CD14_mono", fc=BG_GREEN, ec=COL_INT, fs=5.7)
     _node(ax, 0.24, 0.58, 0.062, 0.035, "CD16_mono", fc=BG_GREEN, ec=COL_INT, fs=5.7)
-    _node(ax, 0.39, 0.58, 0.072, 0.038, "Myeloid::other", fc=BG_ORANGE, ec=COL_DELTA, fs=5.7, ls="--")
+    _node(
+        ax, 0.39, 0.58, 0.072, 0.038, "Myeloid::other", fc=BG_ORANGE, ec=COL_DELTA, fs=5.7, ls="--"
+    )
     _node(ax, 0.35, 0.44, 0.040, 0.028, "ASDC", fc="#EFEFEF", ec=COL_MUTED, fs=5.4, tc=COL_MUTED)
     _node(ax, 0.43, 0.44, 0.042, 0.028, "pDC_r", fc="#EFEFEF", ec=COL_MUTED, fs=5.4, tc=COL_MUTED)
 
@@ -527,7 +634,8 @@ def render_contrasts_telescoping(out_path: Path) -> None:
     ax.text(
         0.5,
         0.055,
-        "Parent reconciliation: direct_gls_parent_shift - parent_activity_shift = parent_pairing_gap (within-parent composition-activity coupling)",
+        "Parent reconciliation: direct_gls_parent_shift - parent_activity_shift = "
+        "parent_pairing_gap (within-parent composition-activity coupling)",
         ha="center",
         va="center",
         fontsize=6.0,
@@ -552,7 +660,8 @@ def render_audit_and_bridges(out_path: Path) -> None:
     ax.text(
         0.5,
         0.914,
-        "Hard-tree estimators stay completely unperturbed; diagnostic audits stream at <29 MiB on 1.25M cells and link directly to external tools",
+        "Hard-tree estimators stay completely unperturbed; diagnostic audits stream at "
+        "<29 MiB on 1.25M cells and link directly to external tools",
         ha="center",
         va="center",
         fontsize=6.2,
@@ -612,20 +721,54 @@ def render_audit_and_bridges(out_path: Path) -> None:
     _pill(ax, 0.76, 0.84, 0.34, 0.048, "m.bridge(de=, da=, milo=)", fc=COL_PURP)
 
     tools = [
-        ("External DE Adapters", "PyDESeq2 (dict / MultiIndex), DESeq2,\ndreamlet, edgeR, scanpy rank_genes_groups", COL_ACT, 0.62),
-        ("External DA Adapters", "crumblr (unnamed index), scCODA\n(Inclusion prob -> FDR), propeller", COL_COMP, 0.44),
-        ("Neighborhood Adapters", "Milo (nhood_adata.obs), miloDE,\nLEMUR (find_de_neighborhoods)", COL_INT, 0.26),
+        (
+            "External DE Adapters",
+            "PyDESeq2 (dict / MultiIndex), DESeq2,\ndreamlet, edgeR, scanpy rank_genes_groups",
+            COL_ACT,
+            0.62,
+        ),
+        (
+            "External DA Adapters",
+            "crumblr (unnamed index), scCODA\n(Inclusion prob -> FDR), propeller",
+            COL_COMP,
+            0.44,
+        ),
+        (
+            "Neighborhood Adapters",
+            "Milo (nhood_adata.obs), miloDE,\nLEMUR (find_de_neighborhoods)",
+            COL_INT,
+            0.26,
+        ),
     ]
     for title, desc, col, y0 in tools:
         _box(ax, 0.56, y0, 0.40, 0.145, fc="#FFFFFF", ec=col, lw=0.85, rad=0.008)
-        ax.text(0.76, y0 + 0.105, title, ha="center", va="center", fontsize=6.2, fontweight="bold", color=col)
-        ax.text(0.76, y0 + 0.045, desc, ha="center", va="center", fontsize=5.7, color=COL_DARK, linespacing=1.28)
+        ax.text(
+            0.76,
+            y0 + 0.105,
+            title,
+            ha="center",
+            va="center",
+            fontsize=6.2,
+            fontweight="bold",
+            color=col,
+        )
+        ax.text(
+            0.76,
+            y0 + 0.045,
+            desc,
+            ha="center",
+            va="center",
+            fontsize=5.7,
+            color=COL_DARK,
+            linespacing=1.28,
+        )
 
     _box(ax, 0.56, 0.12, 0.40, 0.11, fc="#FFFFFF", ec=COL_PURP, lw=0.85, rad=0.008)
     ax.text(
         0.76,
         0.175,
-        "BridgeResult: programme_de, identity_de_coverage,\nidentity_da, milo_activity, summary + bl.pl.bridge()",
+        "BridgeResult: programme_de, identity_de_coverage,\n"
+        "identity_da, milo_activity, summary + bl.pl.bridge()",
         ha="center",
         va="center",
         fontsize=5.65,
@@ -637,7 +780,8 @@ def render_audit_and_bridges(out_path: Path) -> None:
     ax.text(
         0.5,
         0.04,
-        "Separation principle: never inject soft classifier weights or confidence censoring into hard-tree composition/activity estimators",
+        "Separation principle: never inject soft classifier weights or confidence censoring "
+        "into hard-tree composition/activity estimators",
         ha="center",
         va="center",
         fontsize=6.0,
