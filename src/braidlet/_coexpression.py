@@ -10,9 +10,9 @@ gene-gene, TF-target, or regulon-regulon co-expression:
 where:
 - ``C_gh``       is compositional Simpson's-paradox co-expression induced by cell-type
                  abundance variation across donors.
-- ``A_intra_gh`` is true within-same-lineage regulatory co-expression (GRN wiring),
+- ``A_intra_gh`` is within-same-lineage intrinsic donor co-variation,
                  additively attributed across individual identities ``top_intra_identity``.
-- ``A_inter_gh`` is cross-lineage donor co-regulation (paracrine / systemic niche),
+- ``A_inter_gh`` is cross-lineage donor co-variation,
                  additively attributed across identity pairs ``top_inter_pair``.
 - ``I_gh``       is independent composition-activity interaction covariance.
 - ``Delta_gh``   is abundance-coexpression pairing (amplification / buffering).
@@ -33,8 +33,13 @@ import pandas as pd
 from scipy import sparse
 from scipy.stats import t as student_t
 
-from ._core import bh_fdr, check_finite_matrix, check_raw_counts, resolve_matrix
-from .analysis import _eb_shrink_stratum
+from ._core import (
+    bh_fdr,
+    check_finite_matrix,
+    check_raw_counts,
+    eb_shrink_stratum_moments,
+    resolve_matrix,
+)
 from .stats import fraction_covariance
 from .uncertainty import _build_perm_blocks, _draw_permutation
 
@@ -80,7 +85,7 @@ class Coexpression:
     differential: pd.DataFrame | None = None
 
     def summary(self) -> pd.DataFrame:
-        """Per-stratum summary of strong edges and compositional vs regulatory share."""
+        """Per-stratum summary of strong edges and compositional vs intrinsic share."""
         if self.pairs.empty:
             return pd.DataFrame(
                 columns=[
@@ -89,10 +94,10 @@ class Coexpression:
                     "n_pairs",
                     "n_strong",
                     "n_compositional",
-                    "n_regulatory",
+                    "n_intrinsic",
                     "n_coupled_mixed",
                     "compositional_frac",
-                    "regulatory_frac",
+                    "intrinsic_frac",
                 ]
             )
         rows = []
@@ -100,7 +105,7 @@ class Coexpression:
             strong = grp[grp["regime"] != "weak"]
             n_s = len(strong)
             n_c = int((strong["regime"] == "compositional").sum())
-            n_r = int((strong["regime"] == "regulatory").sum())
+            n_r = int((strong["regime"] == "intrinsic").sum())
             n_m = int((strong["regime"] == "coupled_mixed").sum())
             rows.append(
                 {
@@ -109,10 +114,10 @@ class Coexpression:
                     "n_pairs": len(grp),
                     "n_strong": n_s,
                     "n_compositional": n_c,
-                    "n_regulatory": n_r,
+                    "n_intrinsic": n_r,
                     "n_coupled_mixed": n_m,
                     "compositional_frac": n_c / n_s if n_s > 0 else np.nan,
-                    "regulatory_frac": n_r / n_s if n_s > 0 else np.nan,
+                    "intrinsic_frac": n_r / n_s if n_s > 0 else np.nan,
                 }
             )
         return pd.DataFrame(rows)
@@ -165,6 +170,7 @@ def _cov_to_corr(mats: dict[str, np.ndarray], *, min_snr: float = 0.05) -> dict[
         denom_eff = denom * psd_scale
         return {
             **mats,
+            "_denom_eff": denom_eff,
             "r_obs": mats["obs"] / denom_eff,
             "r_C": mats["C"] / denom_eff,
             "r_A": mats["A"] / denom_eff,
@@ -366,12 +372,17 @@ def _select_top_attribution(
     obs_diag: np.ndarray,
     gs: np.ndarray,
     hs: np.ndarray,
+    *,
+    denom_eff: np.ndarray | None = None,
 ) -> tuple[list[str], np.ndarray, list[str], np.ndarray]:
     """Pick dominant identity and identity pair from exact covariance dictionaries."""
     if n_p == 0:
         return [], np.empty(0), [], np.empty(0)
-    v_safe = np.where(obs_diag > 1e-12, np.sqrt(np.maximum(obs_diag, 1e-12)), np.nan)
-    denom = v_safe[gs] * v_safe[hs]
+    if denom_eff is not None:
+        denom = denom_eff[gs, hs]
+    else:
+        v_safe = np.where(obs_diag > 1e-12, np.sqrt(np.maximum(obs_diag, 1e-12)), np.nan)
+        denom = v_safe[gs] * v_safe[hs]
 
     if intra_by_k:
         k_names = list(intra_by_k.keys())
@@ -411,6 +422,7 @@ def _pair_identity_attribution(
     *,
     weights: np.ndarray | None = None,
     posterior: bool = False,
+    denom_eff: np.ndarray | None = None,
 ) -> tuple[list[str], np.ndarray, list[str], np.ndarray]:
     """Exact additive per-identity A_intra_k and cross-identity A_inter_(k,l) attribution.
 
@@ -428,7 +440,9 @@ def _pair_identity_attribution(
         weights=weights,
         posterior=posterior,
     )
-    return _select_top_attribution(intra_by_k, inter_by_pair, len(gs), obs_diag, gs, hs)
+    return _select_top_attribution(
+        intra_by_k, inter_by_pair, len(gs), obs_diag, gs, hs, denom_eff=denom_eff
+    )
 
 
 def _jackknife_coexpression(
@@ -536,14 +550,31 @@ def _jackknife_pooled_batches(
     ref_res: dict[str, np.ndarray],
     *,
     posterior: bool = False,
-) -> dict[str, np.ndarray]:
+    store_loo: bool = False,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray] | None, np.ndarray]:
     """Exact leave-one-subject-out jackknife SEs directly on the covariance-pooled estimator."""
     n_p = len(gs)
     keys = ("r_obs", "r_C", "r_A", "r_A_intra", "r_A_inter", "r_Delta")
+    loo_keys = ("r_obs", "r_C", "r_A", "r_Delta")
     cov_keys = ("obs", "obs_raw", "C", "A", "A_intra", "A_inter", "I", "Delta")
     u_tot = float(sum(batch_weights))
+
+    # Build canonical subject ordering across pooled batches for paired LOO support.
+    subj_list: list[str] = []
+    batch_subj_arrs: list[np.ndarray] = []
+    for b_idx, (mom_b, _, subj_b) in enumerate(batch_moms):
+        if subj_b is None:
+            arr = np.array([f"{b_idx}:{d}" for d in mom_b["donors"]], dtype=str)
+        else:
+            arr = np.asarray(subj_b).astype(str)
+        batch_subj_arrs.append(arr)
+        for su in np.unique(arr):
+            if su not in subj_list:
+                subj_list.append(str(su))
+    uniq_all = np.array(subj_list, dtype=str)
+
     if u_tot < 3.0 or n_p == 0:
-        return {k: np.full(n_p, np.nan, dtype=np.float64) for k in keys}
+        return {k: np.full(n_p, np.nan, dtype=np.float64) for k in keys}, None, uniq_all
 
     cov_sum = {
         ck: sum(batch_weights[i] * batch_ests[i][ck] for i in range(len(batch_ests)))
@@ -553,15 +584,17 @@ def _jackknife_pooled_batches(
     s1 = {k: np.zeros(n_p, dtype=np.float64) for k in keys}
     s2 = {k: np.zeros(n_p, dtype=np.float64) for k in keys}
     cnt = {k: np.zeros(n_p, dtype=np.int64) for k in keys}
+    loo_store = (
+        {k: np.full((len(uniq_all), n_p), np.nan, dtype=np.float64) for k in loo_keys}
+        if store_loo
+        else None
+    )
+    su_to_idx = {su: i for i, su in enumerate(uniq_all)}
 
-    for (mom_b, w_b, subj_b), est_b, u_b in zip(batch_moms, batch_ests, batch_weights, strict=True):
-        d_b = len(mom_b["props"])
-        if subj_b is None:
-            subj_arr = np.arange(d_b).astype(str)
-            uniq_u = subj_arr
-        else:
-            subj_arr = np.asarray(subj_b).astype(str)
-            uniq_u = np.unique(subj_arr)
+    for (mom_b, w_b, _), subj_arr, est_b, u_b in zip(
+        batch_moms, batch_subj_arrs, batch_ests, batch_weights, strict=True
+    ):
+        uniq_u = np.unique(subj_arr)
         need_refit = bool(mom_b.get("eb_shrink")) or bool(mom_b.get("adjust_depth"))
         if len(uniq_u) == 2:
             # Leaving one subject out of a 2-subject batch removes that batch from the pool
@@ -578,6 +611,9 @@ def _jackknife_pooled_batches(
                 s1[k] += diff
                 s2[k] += diff * diff
                 cnt[k] += ok.astype(np.int64)
+                if loo_store is not None and k in loo_store:
+                    for su in uniq_u:
+                        loo_store[k][su_to_idx[str(su)]] = val
             continue
         for su in uniq_u:
             keep = subj_arr != su
@@ -621,6 +657,8 @@ def _jackknife_pooled_batches(
                 s1[k] += diff
                 s2[k] += diff * diff
                 cnt[k] += ok.astype(np.int64)
+                if loo_store is not None and k in loo_store:
+                    loo_store[k][su_to_idx[str(su)]] = val
 
     se_out: dict[str, np.ndarray] = {}
     for k in keys:
@@ -632,7 +670,7 @@ def _jackknife_pooled_batches(
             var_d = np.maximum(s2[k][good] / c[good] - mean_d * mean_d, 0.0)
             out[good] = np.sqrt((c[good] - 1.0) * var_d)
         se_out[k] = out
-    return se_out
+    return se_out, loo_store, uniq_all
 
 
 def _parse_pairs_input(pairs) -> list[tuple[str, str]]:
@@ -842,22 +880,20 @@ def _finalize_stratum_moments(
             means_cur[ok, ki] = y_k - design @ beta
 
     if eb_shrink:
-        props, means_out, vars_eb, fc, shrink_info = _eb_shrink_stratum(
-            counts_k, means_cur, raw_vars_diag, min_cells=min_cells
+        props, means_out, vars_eb, fc, shrink_info, gamma = eb_shrink_stratum_moments(
+            counts_k, means_cur, raw_vars_diag, min_cells=min_cells, return_gamma=True
         )
-        noise_cov_out = np.empty_like(raw_noise_cov)
-        for di in range(n_dk):
-            for ki in range(n_k):
-                sd_eb = np.sqrt(np.maximum(vars_eb[di, ki], 0.0))
-                if counts_k[di, ki] < 2:
-                    noise_cov_out[di, ki] = np.diag(vars_eb[di, ki])
-                else:
-                    raw_d = np.diag(raw_noise_cov[di, ki])
-                    pos_d = raw_d > 1e-18
-                    inv_sd = np.where(pos_d, 1.0 / np.sqrt(np.maximum(raw_d, 1e-18)), 0.0)
-                    corr_dk = raw_noise_cov[di, ki] * np.outer(inv_sd, inv_sd)
-                    np.fill_diagonal(corr_dk, 1.0)
-                    noise_cov_out[di, ki] = corr_dk * np.outer(sd_eb, sd_eb)
+        # Under posterior=True (sgn=+1), diagonal entries add exact posterior variance vars_eb,
+        # while off-diagonal entries subtract gamma_g * gamma_h * raw_noise_cov to remove
+        # within-cell sampling covariance already retained inside univariate BLUP means.
+        valid2 = (counts_k >= 2)[:, :, None, None]
+        noise_cov_out = np.where(
+            valid2,
+            -(gamma[:, :, :, None] * gamma[:, :, None, :]) * raw_noise_cov,
+            0.0,
+        )
+        idx_g = np.arange(noise_cov_out.shape[-1])
+        noise_cov_out[:, :, idx_g, idx_g] = np.maximum(vars_eb, 0.0)
         return props, means_out, noise_cov_out, fc, shrink_info
 
     props = counts_k / counts_k.sum(axis=1, keepdims=True)
@@ -1029,7 +1065,7 @@ def _classify_edge(r_obs: float, r_c: float, r_a: float, r_d: float, cutoff: flo
     if abs(r_c) >= max(abs(r_a), abs(r_d)) and abs(r_c) >= 0.5 * abs(r_obs):
         return "compositional"
     if abs(r_a) >= max(abs(r_c), abs(r_d)) and abs(r_a) >= 0.5 * abs(r_obs):
-        return "regulatory"
+        return "intrinsic"
     return "coupled_mixed"
 
 
@@ -1054,7 +1090,7 @@ def coexpression(
     sample_key: str | None = None,
     stratum_key: str | None = None,
     batch_key: str | None = None,
-    batch_mode: str = "block",
+    batch_mode: str | None = None,
     layer: str | None = None,
     use_raw: bool = False,
     normalized: bool = False,
@@ -1100,10 +1136,10 @@ def coexpression(
     batch_key
         Optional donor-level batch column.
     batch_mode
-        How ``batch_key`` is used: ``"pool"`` pools covariance matrices and attribution
-        tensors across valid batches (with covariance-pooled jackknife SEs), whereas
-        ``"block"`` (default) only blocks permutations on ``r_Delta`` and warns that
-        point correlations are unadjusted for batch.
+        How ``batch_key`` is used: defaults to ``"pool"`` whenever ``batch_key`` is
+        supplied (pooling covariance matrices, identity attributions, and exact
+        covariance-pooled jackknife SEs across valid batches), or ``"block"`` to keep
+        unadjusted point estimates and block only ``delta_perm_p``.
     layer
         Optional ``adata.layers`` key.
     use_raw
@@ -1167,10 +1203,21 @@ def coexpression(
     """
     if not donor_key or not identity_key:
         raise ValueError("donor_key and identity_key are required")
-    if identity_key not in adata.obs:
-        raise ValueError(f"identity_key {identity_key!r} not found in adata.obs")
-    if adata.obs[identity_key].isna().any():
-        raise ValueError(f"identity_key {identity_key!r} contains missing values")
+    for req_label, col in (
+        ("donor_key", donor_key),
+        ("identity_key", identity_key),
+        ("sample_key", sample_key),
+        ("stratum_key", stratum_key),
+        ("batch_key", batch_key),
+    ):
+        if col is None:
+            continue
+        if col not in adata.obs:
+            raise ValueError(f"{req_label} {col!r} not found in adata.obs")
+        if adata.obs[col].isna().any():
+            raise ValueError(f"{req_label} {col!r} contains missing values")
+    if batch_mode is None:
+        batch_mode = "pool" if batch_key is not None else "block"
     if batch_mode not in ("block", "pool"):
         raise ValueError("batch_mode must be 'block' or 'pool'")
 
@@ -1201,6 +1248,23 @@ def coexpression(
     subjects_all = (
         None if obs_subject_key is None else adata.obs[obs_subject_key].astype(str).to_numpy()
     )
+
+    # Enforce sample-level constancy for stratum, batch, and subject identifiers.
+    def _assert_sample_constant(vals: np.ndarray, col_label: str) -> None:
+        nunq = pd.Series(vals, index=samples_all).groupby(level=0).nunique()
+        bad = nunq[nunq > 1]
+        if len(bad) > 0:
+            raise ValueError(
+                f"{col_label} must be constant within every {obs_sample_key!r}; "
+                f"found {len(bad)} sample(s) with multiple values (e.g. {bad.index[0]!r})."
+            )
+
+    if stratum_key is not None:
+        _assert_sample_constant(strata_all, f"stratum_key {stratum_key!r}")
+    if batches_all is not None:
+        _assert_sample_constant(batches_all, f"batch_key {batch_key!r}")
+    if subjects_all is not None:
+        _assert_sample_constant(subjects_all, f"donor_key {donor_key!r}")
 
     x_feat, feat_names, log_totals = _extract_feature_matrix(
         adata,
@@ -1332,7 +1396,7 @@ def coexpression(
                 for ck in ("obs", "obs_raw", "C", "A", "A_intra", "A_inter", "I", "Delta")
             }
             res = _cov_to_corr(pooled_cov)
-            jk_se = _jackknife_pooled_batches(
+            jk_se, loo_store, uniq_u = _jackknife_pooled_batches(
                 batch_moms,
                 batch_ests,
                 batch_weights,
@@ -1340,9 +1404,22 @@ def coexpression(
                 hs,
                 res,
                 posterior=eb_shrink,
+                store_loo=need_diff_loo,
             )
-            loo_store = None
-            uniq_u = np.arange(n_indep_tot).astype(str)
+            # Exact finite-sample pooled r_Delta null expectation: -sum_b w_b * I_b / (U_b - 1).
+            i_null_cov = -sum(
+                wb[i] * batch_ests[i]["I"] / max(batch_weights[i] - 1.0, 1.0)
+                for i in range(len(batch_ests))
+            )
+            with np.errstate(invalid="ignore", divide="ignore"):
+                r_d_null_pool = i_null_cov[gs, hs] / res["_denom_eff"][gs, hs]
+            n_batches_total = len(pd.unique(b_vals))
+            if len(batch_ests) < n_batches_total:
+                warnings_out.append(
+                    f"Stratum {strat!r} skipped {n_batches_total - len(batch_ests)}/"
+                    f"{n_batches_total} batch(es) with < min_donors={min_donors} donors under "
+                    "batch_mode='pool'."
+                )
             # Pool exact additive per-identity and cross-identity covariances across ALL batches.
             pooled_intra: dict[str, np.ndarray] = {}
             pooled_inter: dict[str, np.ndarray] = {}
@@ -1368,7 +1445,13 @@ def coexpression(
                         pooled_inter[p_nm] + wt_i * vec if p_nm in pooled_inter else wt_i * vec
                     )
             top_intra_id, top_intra_r, top_inter_lbl, top_inter_r = _select_top_attribution(
-                pooled_intra, pooled_inter, len(gs), np.diag(res["obs"]), gs, hs
+                pooled_intra,
+                pooled_inter,
+                len(gs),
+                np.diag(res["obs"]),
+                gs,
+                hs,
+                denom_eff=res["_denom_eff"],
             )
             perm_p_map: dict[tuple[int, int], float] = {}
             n_don_s = n_samples_tot
@@ -1376,6 +1459,7 @@ def coexpression(
             n_batches_used = len(batch_ests)
             shrink_info = {"batches_pooled": n_batches_used}
         else:
+            r_d_null_pool = None
             lt_s = None if log_totals is None else log_totals[mask]
             mom = _stratum_moments_cov(
                 x_feat[mask],
@@ -1427,6 +1511,7 @@ def coexpression(
                 np.diag(res["obs"]),
                 weights=w_s,
                 posterior=eb_shrink,
+                denom_eff=res["_denom_eff"],
             )
             b_s = None if sample_batch is None else sample_batch.reindex(d_kept).to_numpy()
             perm_p_map = {}
@@ -1464,8 +1549,11 @@ def coexpression(
         r_a_v = res["r_A"][gs, hs]
         r_d_v = res["r_Delta"][gs, hs]
         r_i_v = res["r_I"][gs, hs]
-        # Center r_Delta test on finite-U independent-pairing expectation -r_I / (U - 1).
-        r_d_null = np.where(np.isfinite(r_i_v), -r_i_v / max(n_indep - 1, 1), 0.0)
+        # Center r_Delta test on finite-U (or pooled per-batch) independent-pairing expectation.
+        if r_d_null_pool is not None:
+            r_d_null = np.where(np.isfinite(r_d_null_pool), r_d_null_pool, 0.0)
+        else:
+            r_d_null = np.where(np.isfinite(r_i_v), -r_i_v / max(n_indep - 1, 1), 0.0)
         r_obs_p = _student_p(r_obs_v, jk_se["r_obs"], dof_s)
         r_a_p = _student_p(r_a_v, jk_se["r_A"], dof_s)
         r_d_p = _student_p(r_d_v - r_d_null, jk_se["r_Delta"], dof_s)

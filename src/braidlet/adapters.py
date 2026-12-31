@@ -31,10 +31,18 @@ def adapt_de_table(
     default_identity: str = "all",
 ) -> pd.DataFrame:
     """Adapt an external DE table (dreamlet, PyDESeq2/DESeq2, scanpy, edgeR) to braidlet schema."""
-    out = df.reset_index() if (df.index.name and gene_col is None and "gene" not in df) else df
-    g = _pick(
-        out, gene_col, ("gene", "names", "ID", "gene_symbol", "gene_id", "feature", "index"), "DE"
-    )
+    de_gene_cands = ("gene", "names", "ID", "gene_symbol", "gene_id", "feature", "index")
+    if (
+        gene_col is None
+        and not any(c in df.columns for c in de_gene_cands)
+        and not isinstance(df.index, pd.RangeIndex)
+    ):
+        out = df.reset_index()
+    elif df.index.name and gene_col is None and "gene" not in df.columns:
+        out = df.reset_index()
+    else:
+        out = df
+    g = _pick(out, gene_col, de_gene_cands, "DE")
     fc = _pick(
         out, log2fc_col, ("log2fc", "logFC", "log2FoldChange", "logfoldchanges", "beta"), "DE"
     )
@@ -81,11 +89,7 @@ def adapt_da_table(
     if not (ic and sc and qc):
         raise ValueError("DA table must provide identity, shift, and fdr columns")
     sh, se, q_raw = _num(out, sc), _num(out, sec), _num(out, qc)
-    q_fdr = (
-        np.clip(1.0 - q_raw, 0.0, 1.0)
-        if (fdr_col is None and qc == "Inclusion probability")
-        else q_raw
-    )
+    q_fdr = np.clip(1.0 - q_raw, 0.0, 1.0) if qc == "Inclusion probability" else q_raw
     ref_s = str(out["reference"].iloc[0]) if ("reference" in out and len(out)) else reference
     cmp_s = str(out["comparison"].iloc[0]) if ("comparison" in out and len(out)) else comparison
     return pd.DataFrame(

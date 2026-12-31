@@ -1,13 +1,14 @@
 # Tutorials
 
-The fastest way to get familiar with `braidlet` is to follow along with our tutorials. Each
-walkthrough pairs runnable Python snippets with interpretation notes showing how to read
-variance shares, pairing gaps, contrasts, and co-variation diagnostics.
+The fastest way to get familiar with `braidlet` is to follow along with our executed tutorials.
+Every notebook runs live during our documentation build using `bl.simulate(...)`, showing real
+output tables and `bl.pl` figures. For real-data multi-atlas benchmarks and case studies, see
+{doc}`/user_guide/background/benchmarks_and_validation` and
+{doc}`/user_guide/background/multi_atlas_synthesis`.
 
 :::{note}
-All synthetic quick-start examples run in a few seconds on a single CPU core using
-`bl.simulate(...)`. For questions or bug reports, use our
-[GitHub issue tracker](https://github.com/mdmanurung/braidlet/issues).
+All synthetic tutorials execute in seconds on a single CPU core. For questions or bug reports,
+use our [GitHub issue tracker](https://github.com/mdmanurung/braidlet/issues).
 :::
 
 ```{toctree}
@@ -15,5 +16,4 @@ All synthetic quick-start examples run in a few seconds on a single CPU core usi
 
 index_quick_start
 index_workflows
-index_validation
 ```

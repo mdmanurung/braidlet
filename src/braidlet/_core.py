@@ -319,7 +319,8 @@ def eb_shrink_stratum_moments(
     vars_s: np.ndarray,
     *,
     min_cells: int = 2,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
+    return_gamma: bool = False,
+):
     """Within-stratum EB Dirichlet-Multinomial proportions + vectorized BLUP means & variances."""
     p_eb, fc_eb, alpha_0 = eb_dirichlet_props(counts_s)
     c3 = counts_s.astype(np.float64)[:, :, None]
@@ -349,4 +350,6 @@ def eb_shrink_stratum_moments(
         "eb_mean_gamma_m": [float(v) for v in gamma_m_per_prog],
         "eb_delta_attenuation_est": [float(gamma_p * v) for v in gamma_m_per_prog],
     }
+    if return_gamma:
+        return p_eb, m_eb, v_eb, fc_eb, info, gamma
     return p_eb, m_eb, v_eb, fc_eb, info

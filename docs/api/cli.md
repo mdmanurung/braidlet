@@ -67,6 +67,12 @@ braidlet analyse counts.h5ad \
      - JSON mapping ``{fine: coarse}`` for annotation-granularity sensitivity checks.
    * - ``--gene-sets GMT`` / ``--scores-obsm KEY``
      - Bypass discovery and score curated GMT gene sets or pre-computed ``obsm`` scores.
+   * - ``--n-programmes K`` / ``--n-genes G``
+     - Programme rank (default auto-selected) and screened gene count (default ``3000``).
+   * - ``--min-cells N`` / ``--min-donors D`` / ``--min-donor-frac F``
+     - Cell, donor, and rare-identity support thresholds (defaults ``2``, ``10``, ``0.8``).
+   * - ``--n-permutations P`` / ``--seed S`` / ``--no-crossfit``
+     - Permutation count (default ``999``), RNG seed, and optional in-sample discovery override.
    * - ``--baselines`` / ``--plots`` / ``--save-h5ad``
      - Compute built-in DE/DA bridge, render 5 core PDF/PNG figures, and save ``scored.h5ad``.
    * - ``--threads N``
@@ -92,5 +98,7 @@ braidlet coexpression counts.h5ad \
 ```
 
 Key options: `--features ...`, `--pairs-csv FILE`, `--gene-sets GMT`, `--scores-obsm KEY`,
-`--batch-mode block|pool`, `--contrast-groups REF ALT`, `--eb-shrink`, `--min-cells`,
-`--min-donors`, `--n-permutations`, `--plots`, `--threads`.
+`--max-features N` (default `250`; `0` disables the cap), `--batch-mode block|pool` (defaults to
+`pool` whenever `--batch-key` is supplied), `--contrast-groups REF ALT`, `--eb-shrink`,
+`--no-adjust-depth`, `--min-cells`, `--min-donors`, `--n-permutations`, `--seed`, `--plots`,
+`--threads`.

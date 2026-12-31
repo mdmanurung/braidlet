@@ -152,7 +152,7 @@ def render_schematic(out_dir: Path) -> None:
     ax.text(
         0.018,
         0.978,
-        "How braidlet works: donor-level disentangling of composition, activity, pairing, and GRNs",
+        "How braidlet works: donor-level disentangling of composition, activity, pairing, and co-variation",
         fontsize=9.0,
         fontweight="bold",
         color=COL_DARK,
@@ -494,7 +494,7 @@ def render_schematic(out_dir: Path) -> None:
 
     # Module 3B: Bilinear GRN Co-Expression De-Confounding ---------------------
     _box(ax, mx[1], 0.018, mod_w, 0.352, fc=BG_STAGE3B, ec="#E3B59B", lw=0.9, rad=0.012)
-    _badge(ax, mx[1] + 0.009, 0.352, "STAGE 3B  GRNs (bl.coexpression)", fc=COL_DELTA, fontsize=5.8)
+    _badge(ax, mx[1] + 0.009, 0.352, "STAGE 3B  Co-variation (bl.coexpression)", fc=COL_DELTA, fontsize=5.8)
     ax.text(
         mx[1] + 0.011,
         0.326,

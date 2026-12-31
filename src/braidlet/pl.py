@@ -494,7 +494,7 @@ def plot_coexpression(
     ax.plot([0, lim_b], [0, lim_b], color="#666666", lw=0.8, ls="--", zorder=1)
     for rk, lbl, cr, mk in (
         ("compositional", "Compositional C", col_c, "o"),
-        ("regulatory", "Regulatory GRN A", col_a, "s"),
+        ("intrinsic", "Intrinsic A", col_a, "s"),
         ("coupled_mixed", "Coupled / Mixed", col_d, "^"),
         ("weak", "Below strong_r", "#BBBBBB", "."),
     ):
@@ -515,7 +515,7 @@ def plot_coexpression(
     ax.set_xlim(-0.03, lim_b)
     ax.set_ylim(-0.03, lim_b)
     ax.set_xlabel("|Compositional Simpson's paradox r_C|")
-    ax.set_ylabel("|True within-lineage GRN r_A|")
+    ax.set_ylabel("|Intrinsic donor co-variation r_A|")
     ax.set_title(
         f"{strat}: {'strong edges' if len(strong) else 'pairs'} (n = {len(plot_b)})",
         fontsize=9.0,
@@ -564,7 +564,7 @@ def plot_coexpression(
         cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
         cbar.ax.tick_params(labelsize=6.5)
         cbar.set_label("r", fontsize=7.5)
-        ax.set_title("Bulk r_obs (top) vs GRN r_A (bot)", fontsize=9.0, fontweight="bold")
+        ax.set_title("Bulk r_obs (top) vs intrinsic r_A (bot)", fontsize=9.0, fontweight="bold")
     else:
         ax.text(0.5, 0.5, "Matrix unavailable", ha="center", va="center")
         ax.axis("off")
@@ -572,7 +572,7 @@ def plot_coexpression(
     fig.legend(
         handles=[
             Patch(color=col_c, label="Compositional C"),
-            Patch(color=col_a, label="Regulatory GRN A"),
+            Patch(color=col_a, label="Intrinsic A"),
             Patch(color=col_i, label="Interaction I"),
             Patch(color=col_d, label="Coupling Delta"),
             Line2D(

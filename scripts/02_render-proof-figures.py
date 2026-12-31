@@ -977,11 +977,11 @@ def render_fig4(tbl_dir: Path, out_dir: Path) -> None:
     strong_m = p_q["abs_r_obs"] >= 0.45
     n_strong = max(int(strong_m.sum()), 1)
     n_comp = int((p_q["regime"] == "compositional").sum())
-    n_reg = int((p_q["regime"] == "regulatory").sum())
+    n_reg = int((p_q["regime"] == "intrinsic").sum())
     n_coup = int((p_q["regime"] == "coupled_mixed").sum())
     reg_map = {
         "compositional": f"Compositional ({100 * n_comp / n_strong:.1f}%)",
-        "regulatory": f"Regulatory ({100 * n_reg / n_strong:.1f}%)",
+        "intrinsic": f"Intrinsic ({100 * n_reg / n_strong:.1f}%)",
         "coupled_mixed": f"Coupled/mixed ({100 * n_coup / n_strong:.1f}%)",
         "weak": "Weak (|r_obs| < 0.45)",
     }
@@ -990,14 +990,14 @@ def render_fig4(tbl_dir: Path, out_dir: Path) -> None:
         categories=[
             reg_map["weak"],
             reg_map["coupled_mixed"],
-            reg_map["regulatory"],
+            reg_map["intrinsic"],
             reg_map["compositional"],
         ],
         ordered=True,
     )
     reg_pal = {
         reg_map["compositional"]: "#0072B2",
-        reg_map["regulatory"]: "#E69F00",
+        reg_map["intrinsic"]: "#E69F00",
         reg_map["coupled_mixed"]: "#D55E00",
         reg_map["weak"]: "#D4D4D4",
     }

@@ -990,7 +990,7 @@ def render_fig_m4(out_dir: Path) -> None:
     reg_map = {
         "compositional": "Compositional",
         "coupled_mixed": "Coupled / mixed",
-        "regulatory": "Intrinsic (r_A)",
+        "intrinsic": "Intrinsic (r_A)",
     }
     for label, path, strat in grn_sources:
         g = pd.read_csv(path)

@@ -302,3 +302,231 @@ def test_coexpression_batch_pool_min_donors_2_jackknife_not_collapsed() -> None:
     assert float(co.pairs["r_A_se"].median()) > 0.05
     # Pure independent null genes must not explode in false positives
     assert int((co.pairs["r_A_fdr"] < 0.05).sum()) == 0
+
+
+def test_coexpression_eb_offdiagonal_noise_sign_zero_donor_cov() -> None:
+    """EB coexpression subtracts gamma_g*gamma_h*V off-diagonal (eliminates 93% FPR bug)."""
+    import pytest
+
+    rng = np.random.default_rng(2027)
+    d_n, k_n, n_cells_dk = 40, 3, 12
+    # Independent donor effects (true donor r_A = 0) + strong shared within-cell noise (rho ~ 0.9)
+    r_a_vals = []
+    fp_cnt = 0
+    for rep in range(15):
+        rows, dons, ids = [], [], []
+        for d in range(d_n):
+            g_don = rng.normal(0.0, 0.35, size=2)
+            for k in range(k_n):
+                shared_cell = rng.normal(0.0, 1.0, size=n_cells_dk)
+                x0 = g_don[0] + 0.9 * shared_cell + 0.25 * rng.normal(size=n_cells_dk)
+                x1 = g_don[1] + 0.9 * shared_cell + 0.25 * rng.normal(size=n_cells_dk)
+                rows.append(np.column_stack([x0, x1]))
+                dons.extend([f"D{d:02d}"] * n_cells_dk)
+                ids.extend([f"K{k}"] * n_cells_dk)
+        adata = ad.AnnData(
+            X=np.vstack(rows),
+            obs=pd.DataFrame(
+                {"donor": dons, "ident": ids}, index=[f"c{i}" for i in range(len(dons))]
+            ),
+            var=pd.DataFrame(index=["G0", "G1"]),
+        )
+        co = bl.coexpression(
+            adata,
+            ["G0", "G1"],
+            donor_key="donor",
+            identity_key="ident",
+            normalized=True,
+            eb_shrink=True,
+            n_permutations=0,
+            seed=rep,
+        )
+        row = co.pairs.iloc[0]
+        r_a_vals.append(float(row["r_A"]))
+        if np.isfinite(row["r_A_p"]) and float(row["r_A_p"]) < 0.05:
+            fp_cnt += 1
+    assert abs(float(np.nanmean(r_a_vals))) < 0.15
+    assert fp_cnt / 15.0 < 0.25
+    # Verify default batch_mode='pool' when batch_key is provided & .isna() guard works.
+    adata.obs["batch"] = np.where(
+        adata.obs["donor"].astype(str).str.slice(1).astype(int) < 20, "B0", "B1"
+    )
+    co_def = bl.coexpression(
+        adata,
+        ["G0", "G1"],
+        donor_key="donor",
+        identity_key="ident",
+        batch_key="batch",
+        normalized=True,
+        n_permutations=0,
+    )
+    assert co_def.diagnostics["batch_mode"] == "pool"
+    adata.obs.loc[adata.obs.index[0], "batch"] = np.nan
+    with pytest.raises(ValueError, match="missing values"):
+        bl.coexpression(
+            adata,
+            ["G0", "G1"],
+            donor_key="donor",
+            identity_key="ident",
+            batch_key="batch",
+            normalized=True,
+            n_permutations=0,
+        )
+
+
+def test_crossfit_centered_scoring_prevents_null_activity_inflation() -> None:
+    """Centered DonorProgrammes.score eliminates baseline shifts between cross-fit halves."""
+    rng = np.random.default_rng(42)
+    d_n, k_n, g_n = 30, 3, 40
+    # Pure null: identical cell count rates across all donors and genes, no donor signal
+    rows, dons, ids = [], [], []
+    base_rates = rng.uniform(0.5, 4.0, size=g_n)
+    for d in range(d_n):
+        for k in range(k_n):
+            cnt = rng.poisson(base_rates[None, :], size=(30, g_n))
+            rows.append(cnt)
+            dons.extend([f"D{d:02d}"] * 30)
+            ids.extend([f"K{k}"] * 30)
+    adata = ad.AnnData(
+        X=sparse.csr_matrix(np.vstack(rows)),
+        obs=pd.DataFrame({"donor": dons, "ident": ids}, index=[f"c{i}" for i in range(len(dons))]),
+        var=pd.DataFrame(index=[f"G{i:02d}" for i in range(g_n)]),
+    )
+    res = bl.analyse(
+        adata,
+        donor_key="donor",
+        identity_key="ident",
+        n_programmes=2,
+        n_genes=20,
+        species="none",
+        size_factors="library",
+        screen_in_folds=True,
+        n_permutations=0,
+        seed=0,
+    )
+    # Previously uncentered cross-fit injected activity > 2.0 on pure null!
+    assert float(res.components["activity"].max()) < 0.25
+    assert res.programmes is not None and res.programmes.center is not None
+    # Verify DonorProgrammes.save/load preserves center accurately.
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as td:
+        p_path = res.programmes.save(Path(td) / "prog.npz")
+        reloaded = DonorProgrammes.load(p_path)
+        assert reloaded.center is not None
+        assert np.allclose(reloaded.center, res.programmes.center)
+
+
+def test_contrast_nuisance_pruning_rescues_empty_batch_and_rejects_confounded() -> None:
+    """_prune_design_cols drops empty batch dummies per identity without ignoring confounders."""
+    rng = np.random.default_rng(7)
+    d_n = 36
+    donors = [f"D{i:02d}" for i in range(d_n)]
+    groups = pd.Series(["Ctrl"] * 18 + ["Case"] * 18, index=donors)
+    # 3 batches balanced across Case/Ctrl; rare K2 is absent from batch B2 only -> STILL estimable!
+    batches = pd.Series(["B0", "B1", "B2"] * 12, index=donors)
+    cov_df = pd.DataFrame({"batch": batches})
+
+    n = np.full((d_n, 3), 20.0)
+    n[batches.to_numpy() == "B2", 2] = 0.0  # K2 absent in B2, present in B0 & B1 across both groups
+    m = rng.normal(0.0, 0.2, size=(d_n, 3, 1))
+    m[18:, 0, 0] += 1.0  # true Case shift in K0
+    m[batches.to_numpy() == "B2", 2, 0] = np.nan
+
+    con = bl._contrast.contrast_tables(
+        donors,
+        ["K0", "K1", "K2"],
+        n,
+        m,
+        groups,
+        covariates=cov_df,
+        n_permutations=49,
+        seed=0,
+    )
+    # K2 must be rescued (all 3 identities estimable, excluded_fraction_mass == 0.0)
+    assert int(con.split.loc[0, "n_estimable_identities"]) == 3
+    assert float(con.split.loc[0, "excluded_fraction_mass"]) == 0.0
+
+    # Now make K2 present ONLY in B0 for Ctrl and ONLY in B1 for Case -> truly confounded!
+    n_conf = n.copy()
+    m_conf = m.copy()
+    for i in range(d_n):
+        if (groups.iloc[i] == "Ctrl" and batches.iloc[i] != "B0") or (
+            groups.iloc[i] == "Case" and batches.iloc[i] != "B1"
+        ):
+            n_conf[i, 2] = 0.0
+            m_conf[i, 2, 0] = np.nan
+    con_conf = bl._contrast.contrast_tables(
+        donors,
+        ["K0", "K1", "K2"],
+        n_conf,
+        m_conf,
+        groups,
+        covariates=cov_df,
+        n_permutations=49,
+        seed=0,
+    )
+    # Truly confounded K2 must still be excluded!
+    assert int(con_conf.split.loc[0, "n_estimable_identities"]) == 2
+    assert "K2" in con_conf.diagnostics["excluded_identities"]
+
+
+def test_contrast_bulk_shift_matched_wls_zero_spurious_pairing_shift() -> None:
+    """Under zero pairing + yield-linked expression, WLS pairing_cov_shift stays near zero."""
+    rng = np.random.default_rng(11)
+    d_n = 60
+    donors = [f"D{i:02d}" for i in range(d_n)]
+    groups = pd.Series(["Ctrl"] * 30 + ["Case"] * 30, index=donors)
+    # Cell yield varies strongly across donors and correlates with expression, independent of p
+    yields = np.tile(np.array([10.0, 200.0]), d_n // 2)
+    p = rng.dirichlet([5.0, 5.0, 5.0], size=d_n)
+    n = np.maximum(np.round(p * yields[:, None]), 3.0)
+    m = np.zeros((d_n, 3, 1))
+    # Yield-linked expression (higher yield -> +0.8), NO proportion-activity pairing!
+    for i in range(d_n):
+        shift = 0.8 if yields[i] > 50 else 0.0
+        m[i, :, 0] = shift + rng.normal(0.0, 0.1, size=3)
+    m_var = np.full((d_n, 3, 1), 1.0) / n[:, :, None]
+
+    con = bl._contrast.contrast_tables(
+        donors,
+        ["K0", "K1", "K2"],
+        n,
+        m,
+        groups,
+        m_var=m_var,
+        precision_weights=True,
+        n_permutations=49,
+        seed=0,
+    )
+    assert abs(float(con.split.loc[0, "pairing_cov_shift"])) < 0.08
+
+
+def test_adapters_unnamed_pydeseq2_and_explicit_sccoda_and_numeric_stratum_guard() -> None:
+    """Verify PyDESeq2 unnamed index, explicit scCODA fdr_col inversion, and continuous guard."""
+    import pytest
+
+    de_raw = pd.DataFrame(
+        {"log2FoldChange": [1.5, -0.8], "padj": [0.001, 0.4]},
+        index=["ISG15", "FOS"],  # unnamed index!
+    )
+    de_ad = bl.tl.adapt_de(de_raw)
+    assert de_ad["gene"].tolist() == ["ISG15", "FOS"]
+
+    da_raw = pd.DataFrame(
+        {
+            "Cell Type": ["CD4", "CD8"],
+            "Final Parameter": [0.4, -0.3],
+            "Inclusion probability": [0.98, 0.20],
+        }
+    )
+    da_ad = bl.tl.adapt_da(da_raw, fdr_col="Inclusion probability")
+    assert np.allclose(da_ad["clr_fdr"].to_numpy(), [0.02, 0.80])
+
+    adata = bl.simulate("amplify", n_donors=30, cells_per_donor=80, seed=0)
+    rng = np.random.default_rng(0)
+    ages = {d: float(rng.uniform(20, 80)) for d in adata.obs["donor"].unique()}
+    adata.obs["age_num"] = adata.obs["donor"].map(ages).astype(float)
+    with pytest.raises(ValueError, match="continuous numeric variable"):
+        bl.analyse(adata, donor_key="donor", identity_key="identity", stratum_key="age_num")

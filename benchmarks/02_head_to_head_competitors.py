@@ -1095,6 +1095,8 @@ def run_track3_stephenson_bridge(steph_path: Path) -> tuple[pd.DataFrame, pd.Dat
                 "braidlet_activity": float(r_b["activity"]),
                 "braidlet_comp_p": float(r_b["composition_p"]),
                 "braidlet_act_p": float(r_b["activity_p"]),
+                "braidlet_comp_fdr": float(r_b["composition_fdr"]),
+                "braidlet_act_fdr": float(r_b["activity_fdr"]),
                 "braidlet_comp_abs_share": comp_frac_abs,
                 "opposing_axes": opposing,
             }
@@ -1134,6 +1136,8 @@ def run_track3_stephenson_bridge(steph_path: Path) -> tuple[pd.DataFrame, pd.Dat
                 frac_opposing=("opposing_axes", "mean"),
                 frac_comp_p05=("braidlet_comp_p", lambda s: float((s < ALPHA).mean())),
                 frac_act_p05=("braidlet_act_p", lambda s: float((s < ALPHA).mean())),
+                frac_comp_fdr05=("braidlet_comp_fdr", lambda s: float((s < ALPHA).mean())),
+                frac_act_fdr05=("braidlet_act_fdr", lambda s: float((s < ALPHA).mean())),
             )
             .reset_index()
             .to_dict(orient="records")

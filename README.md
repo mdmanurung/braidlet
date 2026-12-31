@@ -83,7 +83,7 @@ co = bl.coexpression(
     donor_key="donor",
     identity_key="identity",
     stratum_key="stratum",
-    batch_key="batch",
+    batch_key="batch",  # defaults to batch_mode="pool" when batch_key is set
 )
 res.write("results_run")
 co.write("results_run/coexpression")
@@ -119,12 +119,13 @@ Validated end-to-end (`braidlet 0.9.0`, single-core, `135.6s`) on Stephenson et 
 
 ## Documentation
 
-`braidlet` uses a Sphinx (`sphinx-book-theme` + MyST) documentation structure modelled after `scvi-tools`:
+Full hosted documentation (with model schematics and CI-executed tutorials) is available at
+**[https://mdmanurung.github.io/braidlet/](https://mdmanurung.github.io/braidlet/)**:
 
 - [docs/index.md](docs/index.md) — Documentation portal
 - [docs/installation.md](docs/installation.md) — Installation, optional extras, and backed HDF5 HPC setup
-- [docs/tutorials/index.md](docs/tutorials/index.md) — Quick-start, workflow, and real-data case-study tutorials
-- [docs/user_guide/index.md](docs/user_guide/index.md) — Mathematical formulations, math-to-code mappings, and interpretation guides
+- [docs/tutorials/index.md](docs/tutorials/index.md) — Executed quick-start and core workflow notebooks
+- [docs/user_guide/index.md](docs/user_guide/index.md) — Mathematical formulations, model schematics, math-to-code mappings, and interpretation guides
 - [docs/api/index.md](docs/api/index.md) — User API, Developer (`bl.tl`) API, Plotting (`bl.pl`), and CLI reference
 - [docs/faq.md](docs/faq.md) — Frequently asked questions
 - [docs/user_guide/background/benchmarks_and_validation.md](docs/user_guide/background/benchmarks_and_validation.md) — NB calibration, Python competitor benchmarks, and 500k backed `scran` scaling

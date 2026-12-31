@@ -74,17 +74,18 @@ Both behaviors are intentional statistical guards rather than errors:
   `5%` of their raw donor variance (`SNR < 0.05`) are masked to `NaN` rather than dividing by
   near-zero variance noise and producing unstable correlations exceeding `[-1, 1]`.
 
-## What is the difference between `batch_mode="block"` and `batch_mode="pool"` in `coexpression()`?
+## What is the difference between `batch_mode="pool"` and `batch_mode="block"` in `coexpression()`?
 
-- **`batch_mode="block"` (default)** only restricts the optional `r_Delta` permutation test to
-  permute within `batch_key` blocks; point correlations (`r_obs`, `r_C`, `r_A`, `r_Delta`) and
-  jackknife SEs are computed across all donors in the stratum and may reflect batch shifts
-  (an explicit warning is logged in `Coexpression.diagnostics`).
-- **`batch_mode="pool"`** computes exact covariance components (`C`, `A_intra`, `A_inter`, `I`,
-  `Delta`) and per-identity attribution tensors strictly *within* each valid batch
-  (`>= min_donors`) and pools them by degrees of freedom, paired with exact covariance-pooled
-  leave-one-subject-out (or leave-batch-out for 2-donor batches) jackknife SEs. Use
-  `batch_mode="pool"` whenever comparing cohorts across multiple sequencing batches or pools.
+- **`batch_mode="pool"` (default whenever `batch_key` is set)** computes exact covariance
+  components (`C`, `A_intra`, `A_inter`, `I`, `Delta`) and per-identity attribution tensors
+  strictly *within* each valid batch (`>= min_donors`) and pools them by degrees of freedom,
+  paired with exact covariance-pooled leave-one-subject-out (or leave-batch-out for 2-donor
+  batches) jackknife SEs and an exact pooled `r_Delta` finite-sample null expectation.
+- **`batch_mode="block"` (used when `batch_key=None`, or requested explicitly)** only restricts
+  the optional `r_Delta` permutation test to permute within `batch_key` blocks; point
+  correlations (`r_obs`, `r_C`, `r_A`, `r_Delta`) and jackknife SEs are computed across all
+  donors in the stratum and may reflect batch shifts (an explicit warning is logged in
+  `Coexpression.diagnostics`).
 
 ## Why did `composition_share` increase sharply when switching from coarse lineages to fine subtypes?
 
@@ -102,6 +103,6 @@ classifies it as composition. Pass `coarse_identities={fine: coarse}` to
 2. Keep `n_genes=3000` (or `2000` for ultra-high-donor × fine-subtype grids) and pass
    `rare_identity_strategy="shrink"`.
 3. Both `size_factors="scran"` and `size_factors="library"` stream the count matrix in bounded
-   chunks. Peak RSS is governed primarily by dense `(n_donors, n_identities, n_genes)` donor
-   sufficient-statistic tensors (e.g., ~48 GiB for 500k cells across 981 donors × 28 subtypes ×
-   35,528 genes; see {doc}`/user_guide/background/benchmarks_and_validation`).
+   chunks, and `gene_screen` streams donor sufficient-statistic slices per gene chunk without
+   copying full `(D, K, G)` tensors upfront (see
+   {doc}`/user_guide/background/benchmarks_and_validation`).

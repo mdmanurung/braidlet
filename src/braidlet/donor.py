@@ -522,54 +522,68 @@ def gene_screen(
 ) -> pd.DataFrame:
     """Decompose every gene's donor variance in each stratum and over all donors."""
     frames = []
+    n_g = len(mom.genes)
     for name, rows in _stratum_index(mom, strata).items():
         if available_case:
             keep = rows & (mom.counts.sum(axis=1) >= max(min_cells, 2))
         else:
             keep = rows & mom.supported(min_cells)
-        if keep.sum() < max(2, min_donors):
+        n_kept = int(keep.sum())
+        if n_kept < max(2, min_donors):
             continue
-        sub = mom.subset(keep)
-        counts = sub.counts.astype(float)
-        p_raw = counts / counts.sum(axis=1, keepdims=True)
-        within_k = sub.within_variance()
-        means = sub.means()
+        counts_i = mom.counts[keep]
+        counts_f = counts_i.astype(np.float64)
+        n_3 = counts_f[:, :, None]
+        n_pos = np.where(n_3 > 0, n_3, 1.0)
+        dof_k = np.clip(counts_i - 1, 0, None).sum(axis=0)
+        dof_safe = np.where(dof_k > 0, dof_k, 1)[:, None]
         if available_case:
-            p_use, fcov, _ = eb_dirichlet_props(sub.counts)
+            p_use, fcov, _ = eb_dirichlet_props(counts_i)
             p_bar = p_use.mean(axis=0)
-            within = p_bar @ np.nan_to_num(within_k, nan=0.0)
+        else:
+            p_use = counts_f / counts_f.sum(axis=1, keepdims=True)
+            fcov = fraction_covariance(counts_i)
+            p_bar = p_use.mean(axis=0)
+
+        parts = []
+        within_parts = []
+        level_parts = []
+        for start in range(0, n_g, chunk):
+            end = min(start + chunk, n_g)
+            sums_c = mom.sums[keep, :, start:end]
+            sumsq_c = mom.sumsq[keep, :, start:end]
             with warnings.catch_warnings(), np.errstate(all="ignore"):
                 warnings.simplefilter("ignore", RuntimeWarning)
-                level = np.einsum(
-                    "k,kg->g", p_bar, np.nan_to_num(np.nanmean(means, axis=0), nan=0.0)
-                )
-            parts = []
-            for start in range(0, len(sub.genes), chunk):
-                g = slice(start, start + chunk)
-                m_eb, v_eb = _eb_means_fast(sub.counts, means[:, :, g], within_k[:, g])
-                res = decompose(p_use, m_eb, v_eb, fraction_cov=fcov, posterior=True)
-                parts.append(res[["observed", "composition", "activity", "interaction", "delta"]])
-        else:
-            fcov = fraction_covariance(sub.counts)
-            noise = sub.noise()
-            p_bar = p_raw.mean(axis=0)
-            within = p_bar @ within_k
-            level = np.einsum("k,kg->g", p_bar, np.nanmean(means, axis=0))
-            parts = []
-            for start in range(0, len(sub.genes), chunk):
-                g = slice(start, start + chunk)
-                res = decompose(p_raw, means[:, :, g], noise[:, :, g], fraction_cov=fcov)
-                parts.append(res[["observed", "composition", "activity", "interaction", "delta"]])
+                means_c = sums_c / n_3
+                ss_c = np.where(n_3 > 0, sumsq_c - (sums_c * sums_c) / n_pos, 0.0)
+                within_k_c = np.clip(ss_c.sum(axis=0), 0.0, None) / dof_safe
+                if available_case:
+                    within_c = p_bar @ np.nan_to_num(within_k_c, nan=0.0)
+                    level_c = np.einsum(
+                        "k,kg->g", p_bar, np.nan_to_num(np.nanmean(means_c, axis=0), nan=0.0)
+                    )
+                    m_eb, v_eb = _eb_means_fast(counts_i, means_c, within_k_c)
+                    res_c = decompose(p_use, m_eb, v_eb, fraction_cov=fcov, posterior=True)
+                else:
+                    var_c = (sumsq_c - (sums_c * sums_c) / n_3) / (n_3 - 1.0)
+                    noise_c = np.clip(var_c, 0.0, None) / n_3
+                    within_c = p_bar @ within_k_c
+                    level_c = np.einsum("k,kg->g", p_bar, np.nanmean(means_c, axis=0))
+                    res_c = decompose(p_use, means_c, noise_c, fraction_cov=fcov)
+            parts.append(res_c[["observed", "composition", "activity", "interaction", "delta"]])
+            within_parts.append(within_c)
+            level_parts.append(level_c)
+
         res = pd.concat(parts, ignore_index=True)
-        res.insert(0, "gene", sub.genes)
+        res.insert(0, "gene", mom.genes)
         res.insert(0, "stratum", name)
-        res.insert(2, "n_donors", int(keep.sum()))
-        res["mean"] = level
-        res["within"] = within
+        res.insert(2, "n_donors", n_kept)
+        res["mean"] = np.concatenate(level_parts)
+        res["within"] = np.concatenate(within_parts)
         with np.errstate(invalid="ignore", divide="ignore"):
             for c in ("composition", "activity", "interaction", "delta"):
                 res[c + "_share"] = res[c] / res["observed"]
-            res["donor_signal"] = res["activity"] / within
+            res["donor_signal"] = res["activity"] / res["within"]
         res.loc[res["mean"] < min_mean, "donor_signal"] = np.nan
         frames.append(res)
     if not frames:
@@ -652,6 +666,7 @@ class DonorProgrammes:
     diagnostics: dict = field(default_factory=dict)
     median_total: float | None = None
     reference: np.ndarray | None = None
+    center: np.ndarray | None = None
 
     @property
     def weights(self) -> np.ndarray:
@@ -667,6 +682,8 @@ class DonorProgrammes:
         if missing:
             raise KeyError(f"Programme genes missing from the counts: {missing[:5]}")
         cols = np.array([lookup[g] for g in self.genes])
+        wt = self.weights.T
+        offset = None if self.center is None else (np.asarray(self.center, dtype=np.float64) @ wt)
         is_backed = not sparse.issparse(counts) and not isinstance(counts, np.ndarray)
         if is_backed:
             n_cells = counts.shape[0]
@@ -694,11 +711,13 @@ class DonorProgrammes:
                         med=self.median_total,
                     )
             out = np.empty((n_cells, len(self.loadings)), dtype=np.float64)
-            wt = self.weights.T
             for start in range(0, n_cells, chunk_size):
                 end = min(start + chunk_size, n_cells)
                 blk = sparse.csr_matrix(counts[start:end])[:, cols]
-                out[start:end] = np.asarray(_scran_log(blk, size_factors[start:end]) @ wt)
+                sc_blk = np.asarray(_scran_log(blk, size_factors[start:end]) @ wt)
+                if offset is not None:
+                    sc_blk -= offset[None, :]
+                out[start:end] = sc_blk
             return out
         block = sparse.csr_matrix(counts)
         if size_factors is None:
@@ -720,10 +739,13 @@ class DonorProgrammes:
                 else:
                     ref = _full_reference(block)
                 size_factors = pooled_size_factors(block, groups, ref, median)
-        return np.asarray(_scran_log(block[:, cols], size_factors) @ self.weights.T)
+        out = np.asarray(_scran_log(block[:, cols], size_factors) @ wt)
+        if offset is not None:
+            out -= offset[None, :]
+        return out
 
     def save(self, path) -> Path:
-        """Persist programme weights, scaling, and reference pseudo-cell to a ``.npz`` file."""
+        """Persist programme weights, scaling, centering, and reference pseudo-cell to ``.npz``."""
         import json
 
         dest = Path(path)
@@ -734,6 +756,7 @@ class DonorProgrammes:
             "diagnostics": self.diagnostics,
             "median_total": self.median_total,
             "has_reference": self.reference is not None,
+            "has_center": self.center is not None,
         }
         arrays = {
             "genes": np.asarray(self.genes, dtype="U"),
@@ -745,6 +768,8 @@ class DonorProgrammes:
         }
         if self.reference is not None:
             arrays["reference"] = np.asarray(self.reference, dtype=np.float64)
+        if self.center is not None:
+            arrays["center"] = np.asarray(self.center, dtype=np.float64)
         np.savez_compressed(dest, **arrays)
         return dest
 
@@ -757,6 +782,11 @@ class DonorProgrammes:
         with np.load(src, allow_pickle=False) as data:
             meta = json.loads(str(data["meta_json"].item()))
             ref = data["reference"].copy() if meta.get("has_reference") else None
+            ctr = (
+                data["center"].copy()
+                if (meta.get("has_center") and "center" in data.files)
+                else None
+            )
             return cls(
                 genes=data["genes"].astype(str),
                 loadings=data["loadings"].copy(),
@@ -766,6 +796,7 @@ class DonorProgrammes:
                 diagnostics=meta.get("diagnostics", {}),
                 median_total=meta.get("median_total"),
                 reference=ref,
+                center=ctr,
             )
 
     def top_genes(self, n=20) -> pd.DataFrame:
@@ -860,6 +891,11 @@ def _donor_covariance(
     within = np.nan_to_num(sub_k.within_variance(), nan=0.0)
     sd = np.sqrt(np.clip(p_bar @ within, 1e-12, None))
     raw_means = sub_k.means()
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore", RuntimeWarning)
+        center_g = np.einsum(
+            "k,kg->g", p_bar, np.nan_to_num(np.nanmean(raw_means, axis=0), nan=0.0)
+        )
     x, _ = donor_design(mom, strata, covariates, keep)
     D, K, G = raw_means.shape
     means = raw_means / sd
@@ -874,17 +910,13 @@ def _donor_covariance(
         with np.errstate(invalid="ignore", divide="ignore"):
             lib = np.log(mom.library[keep] / mom.counts[keep])
 
-    wcov = _within_cell_covariance(mom.subset(None, cols), np.arange(len(cols)), sd)
+    wcov = _within_cell_covariance(sub_k, np.arange(len(cols)), sd)
     has_sample_k = (
-        np.array([(mom.sample_identity == k).sum() > 2 for k in range(K)], dtype=bool)
+        np.array([(sub_k.sample_identity == k).sum() > 2 for k in range(K)], dtype=bool)
         if wcov is not None
         else np.zeros(K, dtype=bool)
     )
-    noise_all = (
-        None
-        if (wcov is not None and has_sample_k.all())
-        else (mom.noise()[keep][:, :, cols] / sd**2)
-    )
+    noise_all = None if (wcov is not None and has_sample_k.all()) else (sub_k.noise() / sd**2)
 
     x_scale = np.linalg.norm(x, ord=2)
     per_k = []
@@ -951,10 +983,20 @@ def _donor_covariance(
         s2 = np.sqrt(np.clip(v, floor, None))
         cov = cov / np.outer(s2, s2)
         sd = sd * s2
-    return cov, sd, keep, correction
+    return cov, sd, keep, correction, center_g
 
 
-def _programmes(eig, n_programmes, genes, scale, mom, rotate, diagnostics, full_reference=None):
+def _programmes(
+    eig,
+    n_programmes,
+    genes,
+    scale,
+    mom,
+    rotate,
+    diagnostics,
+    full_reference=None,
+    center=None,
+):
     values, vectors, cov = eig
     lead = vectors[:, :n_programmes] * np.sqrt(np.clip(values[:n_programmes], 0, None))
     if rotate:
@@ -976,6 +1018,7 @@ def _programmes(eig, n_programmes, genes, scale, mom, rotate, diagnostics, full_
         diagnostics=dict(diagnostics),
         median_total=mom.median_total,
         reference=full_reference,
+        center=center,
     )
 
 
@@ -1006,7 +1049,7 @@ def discover(
         raise ValueError("No genes provided for programme discovery")
     if n_programmes > len(genes):
         raise ValueError(f"n_programmes ({n_programmes}) exceeds available genes ({len(genes)})")
-    cov, scale_g, keep, correction = _donor_covariance(
+    cov, scale_g, keep, correction, center_g = _donor_covariance(
         mom,
         genes,
         min_cells,
@@ -1032,7 +1075,9 @@ def discover(
         "depth_adjusted": bool(depth),
         "covariates": [] if covariates is None else list(covariates.columns),
     }
-    return _programmes(eig, n_programmes, genes, scale_g, mom, rotate, diagnostics, full_reference)
+    return _programmes(
+        eig, n_programmes, genes, scale_g, mom, rotate, diagnostics, full_reference, center=center_g
+    )
 
 
 def split_donors(mom: DonorMoments, strata=None, *, subjects=None, seed=0):
@@ -1094,23 +1139,43 @@ def choose_rank(
     n_splits=3,
     seed=0,
     min_cells=2,
+    screen_in_folds: bool = False,
+    n_genes: int | None = None,
+    include=(),
+    exclude=EXCLUDE,
+    species: str = "auto",
     **kwargs,
 ):
     """Rank yielding the most programmes reproduced in independent donor halves."""
     rows = []
     genes = np.asarray(genes).astype(str)
-    mom_g = mom.subset(None, genes)
+    mom_g = mom if screen_in_folds else mom.subset(None, genes)
+    target_n = int(n_genes) if n_genes is not None else len(genes)
     centre = kwargs.get("centre_within_strata", False)
     rotate = kwargs.get("rotate", True)
-    eff_max = min(max_rank, len(genes))
+    available_case = kwargs.get("available_case", False)
+    eff_max = min(max_rank, target_n if screen_in_folds else len(genes))
     for split in range(n_splits):
         a, b = split_donors(mom_g, strata, subjects=kwargs.get("subjects"), seed=seed + split)
         eigs = []
+        split_ok = True
         for half in (a, b):
             sub = mom_g.subset(half)
-            cov, sc, _, _ = _donor_covariance(
+            if screen_in_folds:
+                sub_screen = gene_screen(
+                    sub, None, min_cells=min_cells, available_case=available_case
+                )
+                half_genes = select_genes(
+                    sub_screen, target_n, include=include, exclude=exclude, species=species
+                )
+                if len(half_genes) < 1:
+                    split_ok = False
+                    break
+            else:
+                half_genes = genes
+            cov, sc, _, _, ctr = _donor_covariance(
                 sub,
-                genes,
+                half_genes,
                 min_cells,
                 strata if centre else None,
                 kwargs.get("covariates"),
@@ -1118,13 +1183,22 @@ def choose_rank(
                 kwargs.get("depth", True),
                 subjects=kwargs.get("subjects"),
                 centre_within_donor=kwargs.get("centre_within_donor", False),
-                available_case=kwargs.get("available_case", False),
+                available_case=available_case,
             )
-            values, vectors = _top_eigh(cov, eff_max)
-            eigs.append(((values, vectors, cov), sc, sub))
-        for r in range(1, eff_max + 1):
-            pa, pb = (_programmes(e, r, genes, sc, sub, rotate, {}) for e, sc, sub in eigs)
-            sim, _ = match(pa.loadings, pb.loadings)
+            values, vectors = _top_eigh(cov, min(eff_max, len(half_genes)))
+            eigs.append(((values, vectors, cov), half_genes, sc, sub, ctr))
+        if not split_ok:
+            continue
+        r_cap = min(eff_max, len(eigs[0][1]), len(eigs[1][1]))
+        for r in range(1, r_cap + 1):
+            pa, pb = (
+                _programmes(e, r, hg, sc, sub, rotate, {}, center=ctr)
+                for e, hg, sc, sub, ctr in eigs
+            )
+            if screen_in_folds:
+                _col, _sign, sim = _align(pa, pb)
+            else:
+                sim, _ = match(pa.loadings, pb.loadings)
             rows.append(
                 {
                     "split": split,
@@ -1134,6 +1208,10 @@ def choose_rank(
                     "reproduced": int((sim >= threshold).sum()),
                 }
             )
+    if not rows:
+        return 1, pd.DataFrame(
+            columns=["rank", "min_cosine", "mean_cosine", "reproduced", "chosen"]
+        )
     table = pd.DataFrame(rows)
     summary = (
         table.groupby("rank")
@@ -1182,7 +1260,7 @@ def reproducibility(
             sub_mom = mom_g.subset(half)
             if screen_in_folds:
                 sub_screen = gene_screen(
-                    sub_mom, strata, min_cells=min_cells, available_case=available_case
+                    sub_mom, None, min_cells=min_cells, available_case=available_case
                 )
                 fold_genes = select_genes(
                     sub_screen, target_n, include=include, exclude=exclude, species=species
@@ -1480,7 +1558,17 @@ def discover_programmes(
     table = None
     if n_programmes == "auto":
         n_programmes, table = choose_rank(
-            mom, genes, max_rank=max_rank, strata=strata, seed=seed, **opts
+            mom,
+            genes,
+            max_rank=max_rank,
+            strata=strata,
+            seed=seed,
+            screen_in_folds=screen_in_folds,
+            n_genes=n_genes,
+            include=include,
+            exclude=exclude,
+            species=resolved_species,
+            **opts,
         )
     full = discover(mom, int(n_programmes), genes, full_reference=ref, **opts)
     full.diagnostics["normalisation"] = sf_mode
@@ -1508,7 +1596,7 @@ def discover_programmes(
             sub_mom = mom.subset(h) if screen_in_folds else mom.subset(h, genes)
             if screen_in_folds:
                 sub_screen = gene_screen(
-                    sub_mom, strata, min_cells=min_cells, available_case=available_case
+                    sub_mom, None, min_cells=min_cells, available_case=available_case
                 )
                 fold_genes = select_genes(
                     sub_screen, n_genes, include=include, exclude=exclude, species=resolved_species
@@ -1529,11 +1617,13 @@ def discover_programmes(
             g_lookup = {g: i for i, g in enumerate(gene_names)}
             full_cols = np.array([g_lookup[g] for g in full.genes], dtype=np.int64)
             full_wt = full.weights.T
+            full_off = None if full.center is None else (full.center @ full_wt)
             half_specs = []
             for fit, col, sign, row_mask in aligned_fits:
                 f_cols = np.array([g_lookup[g] for g in fit.genes], dtype=np.int64)
                 f_wt = fit.weights[col].T * sign[None, :]
-                half_specs.append((f_cols, f_wt, row_mask))
+                f_off = None if fit.center is None else (fit.center @ f_wt)
+                half_specs.append((f_cols, f_wt, f_off, row_mask))
             chunk_sz = 8192
             n_obs = int(x.shape[0])
             for start in range(0, n_obs, chunk_sz):
@@ -1542,15 +1632,24 @@ def discover_programmes(
                 h_blk = _scran_log(blk, size_factors[start:end])
                 valid_blk = cell_donor[start:end] >= 0
                 if valid_blk.all():
-                    full_scores[start:end] = np.asarray(h_blk[:, full_cols] @ full_wt)
+                    fs = np.asarray(h_blk[:, full_cols] @ full_wt)
+                    if full_off is not None:
+                        fs -= full_off[None, :]
+                    full_scores[start:end] = fs
                 elif valid_blk.any():
                     v_pos = np.flatnonzero(valid_blk)
-                    full_scores[start + v_pos] = np.asarray(h_blk[v_pos][:, full_cols] @ full_wt)
-                for f_cols, f_wt, row_mask in half_specs:
+                    fs = np.asarray(h_blk[v_pos][:, full_cols] @ full_wt)
+                    if full_off is not None:
+                        fs -= full_off[None, :]
+                    full_scores[start + v_pos] = fs
+                for f_cols, f_wt, f_off, row_mask in half_specs:
                     m_blk = row_mask[start:end]
                     if m_blk.any():
                         m_pos = np.flatnonzero(m_blk)
-                        scores[start + m_pos] = np.asarray(h_blk[m_pos][:, f_cols] @ f_wt)
+                        hs = np.asarray(h_blk[m_pos][:, f_cols] @ f_wt)
+                        if f_off is not None:
+                            hs -= f_off[None, :]
+                        scores[start + m_pos] = hs
         else:
             full_scores[rows_all] = full.score(
                 x[rows_all], gene_names, size_factors=size_factors[rows_all]

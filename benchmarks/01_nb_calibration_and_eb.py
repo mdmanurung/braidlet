@@ -492,6 +492,98 @@ def run_coexpression_benchmark() -> pd.DataFrame:
     )
 
 
+# Benchmark 4: Round-2 Audit Regression Guards (EB off-diag + Cross-fit center)
+def run_audit_regression_checks() -> pd.DataFrame:
+    print("[Bench 4] Audit regression guards (EB off-diag null FPR & centered cross-fit null)...")
+    rng = np.random.default_rng(SEED + 77)
+    rows = []
+
+    # 4a. EB co-variation under zero donor cov + strong within-cell correlation (r_cell=0.7)
+    n_reps_eb = 30
+    sig_count, tested_count = 0, 0
+    for rep in range(n_reps_eb):
+        n_d, n_k, cpd = 28, 3, 60
+        donors, idents, x_rows = [], [], []
+        cov_c = np.array([[1.0, 0.7], [0.7, 1.0]])
+        chol = np.linalg.cholesky(cov_c)
+        for d in range(n_d):
+            for k in range(n_k):
+                nk = 0 if (k == 2 and d % 4 == 0) else cpd // n_k
+                if nk == 0:
+                    continue
+                vals = rng.normal(0.0, 1.0, size=(nk, 2)) @ chol.T
+                x_rows.append(vals)
+                donors.extend([f"D{d:02d}"] * nk)
+                idents.extend([f"K{k}"] * nk)
+        mat = np.vstack(x_rows)
+        cid = [f"c{i}" for i in range(len(donors))]
+        ad_null = ad.AnnData(
+            sparse.csr_matrix(rng.poisson(3, size=(len(donors), 4)).astype(np.int32)),
+            obs=pd.DataFrame({"donor": donors, "identity": idents}, index=cid),
+            var=pd.DataFrame(index=[f"G{i}" for i in range(4)]),
+            obsm={"pair": pd.DataFrame(mat, index=cid, columns=["F0", "F1"])},
+        )
+        co_eb = bl.coexpression(
+            ad_null,
+            None,
+            "donor",
+            "identity",
+            scores_obsm="pair",
+            eb_shrink=True,
+            n_permutations=0,
+            seed=rep,
+        )
+        p_val = float(co_eb.pairs["r_A_p"].iloc[0])
+        if np.isfinite(p_val):
+            tested_count += 1
+            sig_count += int(p_val < 0.05)
+    rows.append(
+        {
+            "check": "eb_coexpression_zero_donor_cov_within_cell_r07",
+            "metric": "type1_error_p05",
+            "value": float(sig_count / max(tested_count, 1)),
+            "n_tested": int(tested_count),
+            "target": "<= 0.10",
+        }
+    )
+
+    # 4b. Fold-centered cross-fit null activity under screen_in_folds=True
+    null_acts = []
+    for rep in range(10):
+        n_d, cpd, g_n = 28, 60, 160
+        n_c = n_d * cpd
+        d_arr = np.repeat([f"D{i:02d}" for i in range(n_d)], cpd)
+        k_arr = np.tile(["K0", "K1", "K2"], n_c // 3 + 1)[:n_c]
+        lam = np.where(k_arr == "K0", 2.0, np.where(k_arr == "K1", 1.5, 1.0))[:, None]
+        x_null = sparse.csr_matrix(rng.poisson(lam, size=(n_c, g_n)).astype(np.int32))
+        ad_cf = ad.AnnData(
+            x_null,
+            obs=pd.DataFrame({"donor": d_arr, "identity": k_arr}, index=[f"c{i}" for i in range(n_c)]),
+            var=pd.DataFrame(index=[f"G{i}" for i in range(g_n)]),
+        )
+        res_cf = bl.analyse(
+            ad_cf,
+            donor_key="donor",
+            identity_key="identity",
+            n_programmes=2,
+            n_genes=60,
+            species="none",
+            n_permutations=0,
+            seed=rep,
+        )
+        null_acts.extend(res_cf.components["activity"].to_numpy(dtype=float).tolist())
+    rows.append(
+        {
+            "check": "crossfit_centered_null_activity",
+            "metric": "mean_null_activity",
+            "value": float(np.mean(null_acts)),
+            "n_tested": int(len(null_acts)),
+            "target": "< 0.15",
+        }
+    )
+    return pd.DataFrame(rows)
+
+
 # Main -------------------------------------------------------------------------
 def main(argv: list[str]) -> int:
     out_dir = Path(argv[1]) if len(argv) > 1 else Path("runs/benchmarks")
@@ -507,6 +599,9 @@ def main(argv: list[str]) -> int:
     df_coexp = run_coexpression_benchmark()
     df_coexp.to_csv(out_dir / "nb_coexpression_benchmark.csv", index=False)
 
+    df_reg = run_audit_regression_checks()
+    df_reg.to_csv(out_dir / "nb_audit_regression_checks.csv", index=False)
+
     elapsed = time.perf_counter() - t0
     summary = {
         "braidlet_version": bl.__version__,
@@ -519,6 +614,7 @@ def main(argv: list[str]) -> int:
         "contrast_calibration": df_contrast.to_dict(orient="records"),
         "eb_bias_coverage": df_eb.to_dict(orient="records"),
         "coexpression_benchmark": df_coexp.to_dict(orient="records"),
+        "audit_regression_checks": df_reg.to_dict(orient="records"),
     }
     (out_dir / "nb_benchmark_summary.json").write_text(json.dumps(summary, indent=2))
     print(f"\nSaved end-to-end NB calibration benchmarks in {elapsed:.2f}s -> {out_dir}")
@@ -528,6 +624,8 @@ def main(argv: list[str]) -> int:
     print(df_eb.to_string(index=False))
     print("\n--- Co-Variation De-Confounding (Full-Transcriptome NB Counts) ---")
     print(df_coexp.to_string(index=False))
+    print("\n--- Audit Regression Checks ---")
+    print(df_reg.to_string(index=False))
     return 0
 
 

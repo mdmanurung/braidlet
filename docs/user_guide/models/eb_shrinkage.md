@@ -23,10 +23,22 @@ The limitations of within-stratum EB shrinkage include:
     $\operatorname{Cov}(\mu_{dk}, \mu_{d\ell})$, so at extreme sparsity and large $D$ under
     shared cross-lineage activity, $A$ and $\Delta$ coverage can drop slightly below nominal 95%.
 
+:::{figure} figures/eb_shrinkage_model.png
+:align: center
+:alt: Hierarchical graphical model of within-stratum Empirical-Bayes shrinkage, donor retention, and BLUP reliability weight
+:width: 96%
+
+**Within-stratum Empirical-Bayes shrinkage.** Dirichlet–Multinomial priors on cell fractions and
+Gaussian–Gaussian BLUP priors on within-identity means are fit strictly inside each stratum $s$
+(zero cross-stratum leakage) and refit in every jackknife fold. Adding exact posterior variance
+under `posterior=True` preserves non-negative component estimates while rescuing donor retention
+from near 0% to 100% on sparse fine-subtype ontologies.
+:::
+
 ```{topic} Tutorials:
 
--   {doc}`/tutorials/workflows/sparse_subtypes_eb`
--   {doc}`/tutorials/validation/multi_atlas_pbmc`
+-   {doc}`/tutorials/workflows/contrasts_and_eb`
+-   {doc}`/user_guide/background/multi_atlas_synthesis`
 ```
 
 ## Preliminaries
@@ -106,7 +118,7 @@ sampling noise (which can turn negative when BLUPs shrink variance), `decompose(
      - Code column / field
    * - :math:`\hat{\pi}_{dk},\; \hat{m}^{\text{EB}}_{dkj}`
      - Within-stratum Dirichlet–Multinomial posterior proportions and Gaussian BLUP means.
-     - ``eb_shrink_stratum_moments``
+     - ``rare_identity_strategy="shrink"`` / ``eb_shrink=True``
    * - :math:`\bar{\gamma}_p \bar{\gamma}_m`
      - Analytical reliability factor predicting expected :math:`\Delta` attenuation under shrinkage.
      - ``eb_delta_attenuation``
@@ -157,5 +169,5 @@ sampling noise (which can turn negative when BLUPs shrink variance), `decompose(
 
 ```python
 >>> res.diagnostics["eb_shrink"]
->>> res.batch_sensitivity[["stratum", "programme", "n_batches", "batch_flag"]]
+>>> res.batch_sensitivity[["stratum", "programme", "n_batches_used", "batch_flag"]]
 ```

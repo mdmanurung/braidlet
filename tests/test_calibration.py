@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -251,11 +253,12 @@ def test_coexpression_batch_pool_covariance_jackknife_and_eb_batch_sensitivity()
     att = float(res_eb.components["eb_delta_attenuation"].iloc[0])
     assert 0.0 < att <= 1.0
     assert {"comp_term", "act_term"}.issubset(res_eb.donors.columns)
-    fig, src = bl.pl.pairing(res_eb)
-    assert len(src["donors"]) == 24
-    import matplotlib.pyplot as plt
+    if importlib.util.find_spec("matplotlib") is not None:
+        fig, src = bl.pl.pairing(res_eb)
+        assert len(src["donors"]) == 24
+        import matplotlib.pyplot as plt
 
-    plt.close(fig)
+        plt.close(fig)
 
 
 def test_backed_programmes_score_uses_scran_and_strict_crossfit(tmp_path):

@@ -1125,7 +1125,7 @@ def run_grn_coexpression(adata: ad.AnnData, out_dir: Path) -> dict:
                     "n_subjects": int(grp["n_subjects"].iloc[0]),
                     "n_strong": int(len(strong)),
                     "n_compositional": int((strong["regime"] == "compositional").sum()),
-                    "n_regulatory": int((strong["regime"] == "regulatory").sum()),
+                    "n_intrinsic": int((strong["regime"] == "intrinsic").sum()),
                     "n_coupled_mixed": int((strong["regime"] == "coupled_mixed").sum()),
                 }
             )

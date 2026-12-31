@@ -45,6 +45,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/mdmanurung/braidlet"
+Documentation = "https://mdmanurung.github.io/braidlet/"
 Repository = "https://github.com/mdmanurung/braidlet"
 Issues = "https://github.com/mdmanurung/braidlet/issues"
 Changelog = "https://github.com/mdmanurung/braidlet/blob/main/CHANGELOG.md"
@@ -56,16 +57,14 @@ docs = [
   "matplotlib>=3.8,<4",
   "sphinx>=7.4,<9",
   "sphinx-book-theme>=1.1",
-  "myst-parser>=3.0",
+  "myst-nb>=1.1",
+  "ipykernel>=6.29",
   "sphinx-design>=0.6",
   "sphinx-copybutton>=0.5",
   "sphinx-autodoc-typehints>=2.2",
   "sphinxcontrib-bibtex>=2.6",
   "sphinxext-opengraph>=0.9",
 ]
-
-[tool.setuptools.package-data]
-braidlet = ["py.typed"]
 
 [project.scripts]
 braidlet = "braidlet.cli:main"

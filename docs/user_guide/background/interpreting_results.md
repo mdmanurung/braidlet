@@ -51,9 +51,11 @@ co-variation regimes, and automated diagnostic flags.
 - **Simpson's cancellation**: Occurs when `total` is near zero (non-significant in bulk), yet
   `activity` (`direct_ref`) and `composition` (`indirect_ref`) have large, opposing signs with
   at least one statistically significant component.
-- **Excluded identities (`contrast_diagnostics.json`)**: If `excluded_identities` is non-empty,
-  the split covers only the renormalised subset of estimable identities $\mathcal{E}_j$. Inspect
-  `excluded_fraction_mass` before interpreting contrasts with many covariates or small strata.
+- **Excluded identities (`contrast_split.csv`, `contrast_diagnostics.json`)**: If
+  `excluded_identities` is non-empty, the split covers only the renormalised subset of
+  estimable identities $\mathcal{E}_j$. Inspect `excluded_fraction_mass` directly in
+  `contrast_split.csv` (a warning is emitted whenever `> 0.25`) before interpreting contrasts
+  with many covariates or small strata.
 - **Resolution sensitivity (`resolution == "coarse"`)**: Comparing fine `identity` vs `coarse`
   rows detects whether collapsing subtypes transfers composition variance into apparent
   activity (`resolution_flag=True` when $|\Delta\text{composition\_share}| > 0.10$).
@@ -71,7 +73,7 @@ co-variation regimes, and automated diagnostic flags.
     $-r_I / (U - 1)$).
 - **Edge regimes**: Pairs with $|r_{\text{obs}}| \ge \text{strong\_r}$ (`0.45`) are labelled
   `compositional` ($|r_C| \ge \max(|r_A|, |r_\Delta|)$ and $|r_C| \ge 0.5|r_{\text{obs}}|$),
-  `regulatory` ($|r_A| \ge \max(|r_C|, |r_\Delta|)$ and $|r_A| \ge 0.5|r_{\text{obs}}|$), or
+  `intrinsic` ($|r_A| \ge \max(|r_C|, |r_\Delta|)$ and $|r_A| \ge 0.5|r_{\text{obs}}|$), or
   `coupled_mixed`; remaining pairs are `weak`.
 - **Differential co-variation (`coexpression_differential.csv`)**: Separates apparent
   disease-gained co-expression driven by composition (`diff_r_C`) or coupling (`diff_r_Delta`)
@@ -102,7 +104,7 @@ co-variation regimes, and automated diagnostic flags.
    * - ``resolution_flag=True``
      - ``contrast_split.csv``
      - Fine vs coarse ontology shifted ``composition_share`` by >10 percentage points; report granularity explicitly.
-   * - ``bidirectional_shift=True`` / ``localized_did_de=True``
-     - ``milo_bridge.csv``
+   * - ``milo_bidirectional=True`` / ``localized_did_de=True``
+     - ``milo_bridge.csv`` / ``adapt_lemur`` output
      - Opposing Milo sub-cluster DA inside one coarse lineage, or sub-state LEMUR DiD DE diluted in pan-lineage pseudobulk DE.
 ```

@@ -9,6 +9,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
@@ -23,16 +24,26 @@ jobs:
           ruff check src tests
           ruff format --check src tests
       - name: Run tests
+        env:
+          MPLCONFIGDIR: /tmp/mpl_braidlet
         run: pytest -q
       - name: Verify lazy imports and CLI smoke
         run: |
           python -c "import sys, braidlet; assert not ({'numpy','matplotlib'} & set(sys.modules)); print(braidlet.__version__)"
           python -c "import sys, braidlet.cli; assert not ({'numpy','anndata','matplotlib'} & set(sys.modules))"
           braidlet --help
-      - name: Build wheel and sdist
+      - name: Build wheel, check metadata, and test installed wheel outside src
+        env:
+          MPLCONFIGDIR: /tmp/mpl_braidlet
         run: |
           python -m build
           twine check dist/*
+          python -m venv /tmp/wheel_venv
+          /tmp/wheel_venv/bin/pip install dist/braidlet-*.whl pytest
+          (cd /tmp && /tmp/wheel_venv/bin/python -c "import braidlet, pathlib; assert 'site-packages' in str(pathlib.Path(braidlet.__file__).resolve()); print(braidlet.__file__)")
+          (cd /tmp && /tmp/wheel_venv/bin/braidlet --help > /dev/null)
+          (cd /tmp && /tmp/wheel_venv/bin/braidlet demo --scenario two_group --out /tmp/wheel_demo)
+          (cd /tmp && /tmp/wheel_venv/bin/pytest -q "$GITHUB_WORKSPACE/tests/test_audit_patches.py")
 
   core-no-matplotlib:
     runs-on: ubuntu-latest

@@ -44,7 +44,7 @@ html_context = {
 # -- General configuration ---------------------------------------------------
 
 extensions = [
-    "myst_parser",
+    "myst_nb",
     "sphinx.ext.autodoc",
     "sphinx.ext.autosummary",
     "sphinx.ext.extlinks",
@@ -58,6 +58,13 @@ extensions = [
     "sphinxcontrib.bibtex",
     "sphinxext.opengraph",
 ]
+
+nb_execution_mode = "force"
+nb_execution_raise_on_error = True
+nb_execution_timeout = 180
+
+copybutton_prompt_text = r">>> |\.\.\. |\$ "
+copybutton_prompt_is_regexp = True
 
 ogp_site_url = "https://mdmanurung.github.io/braidlet/"
 ogp_image = "https://mdmanurung.github.io/braidlet/_static/tasks.png"
@@ -91,7 +98,8 @@ myst_url_schemes = ("http", "https", "mailto")
 
 source_suffix = {
     ".rst": "restructuredtext",
-    ".md": "markdown",
+    ".md": "myst-nb",
+    ".ipynb": "myst-nb",
 }
 
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store", "**.ipynb_checkpoints"]
@@ -103,6 +111,7 @@ extlinks = {
 }
 
 # Skip remote intersphinx fetches when building offline (BRAIDLET_DOCS_OFFLINE=1)
+intersphinx_timeout = 15
 if os.environ.get("BRAIDLET_DOCS_OFFLINE") == "1":
     intersphinx_mapping: dict[str, tuple[str, None]] = {}
 else:
@@ -157,7 +166,6 @@ nitpick_ignore_regex = [
 
 html_theme = "sphinx_book_theme"
 html_title = "braidlet"
-html_logo = "_static/logo.svg"
 html_static_path = ["_static"]
 html_css_files = ["css/override.css"]
 html_show_sphinx = False

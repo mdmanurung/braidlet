@@ -23,13 +23,26 @@ The limitations of `braidlet` contrasts include:
 -   The Kitagawa–Oaxaca 3-way split (`direct_ref`, `indirect_ref`, `interaction_shift`) is
     strictly algebraic and descriptive; it does not assert causal mediation identification.
 -   High-dimensional batch dummies (e.g., 27 batches in small strata) can leave rare identities
-    unestimable and excluded from $\mathcal{E}_j$; always inspect `excluded_fraction_mass`.
+    unestimable and excluded from $\mathcal{E}_j$ even after per-identity empty-nuisance pruning;
+    always inspect `excluded_fraction_mass` directly in `Contrast.split`.
 -   Does not currently fit nested multi-level random effects or random slopes beyond `(1|donor)`.
+
+:::{figure} figures/contrasts_model.png
+:align: center
+:alt: Schematic of braidlet contrast engine, geometric Kitagawa-Oaxaca and Shapley area split, and Simpson's cancellation forest plot
+:width: 96%
+
+**Exposure contrast architecture and geometric split.** Per-identity nuisance pruning, leak-free
+DerSimonian–Laird WLS / Woodbury `(1|donor)` GLS, and single-GEMM marginal-null wild-cluster
+bootstraps partition adjusted group shifts into exact Kitagawa–Oaxaca (`direct_ref`, `indirect_ref`,
+`interaction_shift`) and symmetric Shapley (`composition`, `activity`) areas, exposing bulk-masked
+Simpson's cancellations.
+:::
 
 ```{topic} Tutorials:
 
--   {doc}`/tutorials/workflows/two_group_and_longitudinal`
--   {doc}`/tutorials/validation/stephenson_and_tms`
+-   {doc}`/tutorials/workflows/contrasts_and_eb`
+-   {doc}`/user_guide/background/benchmarks_and_validation`
 ```
 
 ## Preliminaries
@@ -110,8 +123,11 @@ the renormalised proportion slope at $\bar{z}$:
      - Co-variation of group-level proportion shifts and activity shifts across identities.
      - ``interaction_shift``
    * - :math:`\text{bulk\_shift}_j,\; \text{pairing\_cov\_shift}_j`
-     - Adjusted bulk donor mean shift and exact gap explained by within-stratum pairing shift.
+     - Precision-matched WLS bulk donor mean shift and exact gap explained by within-stratum pairing shift.
      - ``bulk_shift``, ``pairing_cov_shift``
+   * - Excluded cell mass
+     - Fraction of mean cell abundance dropped because an identity was unestimable (warns when ``> 0.25``).
+     - ``excluded_fraction_mass``
    * - :math:`|\Delta\text{comp\_share}| > 0.10`
      - Granularity sensitivity flag comparing fine vs ``coarse_identities``.
      - ``resolution_flag``
@@ -130,7 +146,9 @@ the renormalised proportion slope at $\bar{z}$:
 - **Single-GEMM marginal-null wild-cluster bootstrap** ({cite:p}`Webb2023`): Multiplies
   null-model residuals by one independent subject weight $\xi_u$ (Rademacher $\{-1, +1\}$ for
   $U \ge 12$, Webb 6-point for $U < 12$) and applies the exact linear GLS operator in a single
-  batched matrix product, preserving cross-identity and within-subject dependence.
+  batched matrix product, preserving cross-identity and within-subject dependence. Separate
+  marginal nulls test `composition` ($H_{0p}$), `activity` ($H_{0m}$), and composite-null
+  `interaction_shift` ($\max(p_{H_{0p}}, p_{H_{0m}})$).
 
 ## Tasks
 

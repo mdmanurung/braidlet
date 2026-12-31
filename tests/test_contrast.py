@@ -134,10 +134,17 @@ def test_dl_weights_guard_against_zero_var_two_cell_donor():
 
 
 def test_ols_coef_rank_deficient_and_singleton_covariate_loo():
-    x_sing = np.column_stack([np.ones(10), np.r_[np.zeros(5), np.ones(5)], np.ones(10)])
+    e = np.r_[np.zeros(5), np.ones(5)]
     y = np.arange(20, dtype=float).reshape(10, 2)
-    b, a = _ols_coef(x_sing, y)
-    assert np.isnan(b).all() and np.isnan(a).all()
+    # Exposure collinear with nuisance must remain unidentifiable (NaN).
+    x_conf = np.column_stack([np.ones(10), e, e])
+    b_conf, a_conf = _ols_coef(x_conf, y)
+    assert np.isnan(b_conf).all() and np.isnan(a_conf).all()
+    # Redundant constant nuisance column is pruned cleanly while exposure stays identifiable.
+    x_const_nuis = np.column_stack([np.ones(10), e, np.ones(10)])
+    b_ok, a_ok = _ols_coef(x_const_nuis, y)
+    np.testing.assert_allclose(b_ok, [10.0, 10.0], atol=1e-10)
+    assert np.isfinite(a_ok).all()
 
     d_levels = np.array([f"D{i:02d}" for i in range(12)])
     groups = {d: ("control" if i < 6 else "case") for i, d in enumerate(d_levels)}

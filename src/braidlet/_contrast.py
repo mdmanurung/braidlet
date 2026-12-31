@@ -129,7 +129,7 @@ def _dl_weights(z_null: np.ndarray, y: np.ndarray, samp_var: np.ndarray, *, subj
         n_ok = int(ok.sum())
         if n_ok == 0:
             continue
-        if n_ok <= p_z + 1:
+        if n_ok <= 2:
             w[np.ix_(ok, cols)] = 1.0
             continue
         zo = z_null[ok]
@@ -264,6 +264,35 @@ def _satterthwaite_df(
     return float(np.clip(eff, 1.0, max(float(df_max), 1.0)))
 
 
+def _prune_design_cols(xo: np.ndarray) -> tuple[np.ndarray, list[int]] | None:
+    """Prune empty/redundant nuisance columns while preserving exposure confounder checks."""
+    n_ok, p_dim = xo.shape
+    if n_ok <= 3 or np.ptp(xo[:, 1]) <= 1e-12:
+        return None
+    if p_dim == 2:
+        if np.linalg.matrix_rank(xo) < 2:
+            return None
+        return xo, [0]
+    if n_ok > p_dim + 1 and np.linalg.matrix_rank(xo) == p_dim:
+        return xo, [0, *range(2, p_dim)]
+    keep_z = [0]
+    cur_z = xo[:, :1]
+    for c in range(2, p_dim):
+        col = xo[:, c]
+        if np.ptp(col) <= 1e-12:
+            continue
+        cand = np.column_stack([cur_z, col])
+        if np.linalg.matrix_rank(cand) > len(keep_z):
+            keep_z.append(c)
+            cur_z = cand
+    if n_ok <= len(keep_z) + 2:
+        return None
+    if np.linalg.matrix_rank(np.column_stack([cur_z, xo[:, 1]])) <= len(keep_z):
+        return None
+    keep_cols = [0, 1, *keep_z[1:]]
+    return xo[:, keep_cols], [0, *range(2, len(keep_cols))]
+
+
 def _ols(x, y, w=None, *, need_se: bool = True, return_ops: bool = False):
     """Vectorized OLS/WLS grouped by shared observation masks.
 
@@ -274,7 +303,6 @@ def _ols(x, y, w=None, *, need_se: bool = True, return_ops: bool = False):
     if y.ndim == 1:
         y = y[:, None]
     n_obs, n_col = y.shape
-    p_dim = x.shape[1]
     w_arr = _prep_weights(w, y.shape)
 
     b1 = np.full(n_col, np.nan, dtype=np.float64)
@@ -288,7 +316,6 @@ def _ols(x, y, w=None, *, need_se: bool = True, return_ops: bool = False):
         a_null = np.full(n_col, np.nan, dtype=np.float64)
         e0_mat = np.zeros((n_col, n_obs), dtype=np.float64)
         e1_mat = np.zeros((n_col, n_obs), dtype=np.float64)
-        z_cols = [0, *range(2, p_dim)]
 
     ok_mat = np.isfinite(y)
     if w_arr is not None:
@@ -296,17 +323,17 @@ def _ols(x, y, w=None, *, need_se: bool = True, return_ops: bool = False):
 
     for ok, cols in _group_masks(ok_mat):
         n_ok = int(ok.sum())
-        if n_ok <= p_dim + 1:
+        pruned = _prune_design_cols(x[ok])
+        if pruned is None:
             continue
-        xo = x[ok]
-        if np.ptp(xo[:, 1]) <= 1e-12 or np.linalg.matrix_rank(xo) < p_dim:
-            continue
+        xo, z_cols_eff = pruned
+        p_eff = xo.shape[1]
         yo = y[np.ix_(ok, cols)]
-        df = n_ok - p_dim
+        df = n_ok - p_eff
         if w_arr is None:
             xtx_inv = np.linalg.inv(xo.T @ xo)
-            l_mat = xtx_inv @ xo.T  # (p_dim, n_ok)
-            betas = l_mat @ yo  # (p_dim, C)
+            l_mat = xtx_inv @ xo.T  # (p_eff, n_ok)
+            betas = l_mat @ yo  # (p_eff, C)
             b0[cols] = betas[0]
             b1[cols] = betas[1]
             dof[cols] = df
@@ -316,7 +343,7 @@ def _ols(x, y, w=None, *, need_se: bool = True, return_ops: bool = False):
                     s2 = np.sum(resid * resid, axis=0) / df
                     se[cols] = np.sqrt(np.maximum(s2 * xtx_inv[1, 1], 0.0))
                 if return_ops:
-                    zo = xo[:, z_cols]
+                    zo = xo[:, z_cols_eff]
                     g0 = np.linalg.lstsq(zo, yo, rcond=None)[0]
                     r0 = yo - zo @ g0
                     r0_scale = np.sqrt(n_ok / max(n_ok - zo.shape[1], 1))
@@ -329,10 +356,10 @@ def _ols(x, y, w=None, *, need_se: bool = True, return_ops: bool = False):
         else:
             wj = w_arr[np.ix_(ok, cols)]
             wj = wj / np.maximum(wj.mean(axis=0, keepdims=True), 1e-300)
-            if n_ok * p_dim * p_dim <= 30_000_000:
+            if n_ok * p_eff * p_eff <= 30_000_000:
                 xtwx = (
-                    wj.T @ (xo[:, :, None] * xo[:, None, :]).reshape(n_ok, p_dim * p_dim)
-                ).reshape(len(cols), p_dim, p_dim)
+                    wj.T @ (xo[:, :, None] * xo[:, None, :]).reshape(n_ok, p_eff * p_eff)
+                ).reshape(len(cols), p_eff, p_eff)
             else:
                 xtwx = np.einsum("di,dj,dc->cij", xo, xo, wj, optimize=True)
             xtwy = (wj * yo).T @ xo
@@ -340,7 +367,7 @@ def _ols(x, y, w=None, *, need_se: bool = True, return_ops: bool = False):
                 inv_xtwx = np.linalg.inv(xtwx)
             except np.linalg.LinAlgError:
                 inv_xtwx = np.array([np.linalg.pinv(m) for m in xtwx])
-            betas = np.einsum("cij,cj->ci", inv_xtwx, xtwy)  # (C, p_dim)
+            betas = np.einsum("cij,cj->ci", inv_xtwx, xtwy)  # (C, p_eff)
             b0[cols] = betas[:, 0]
             b1[cols] = betas[:, 1]
             dof[cols] = df
@@ -350,7 +377,7 @@ def _ols(x, y, w=None, *, need_se: bool = True, return_ops: bool = False):
                     s2 = np.sum(wj * resid * resid, axis=0) / df
                     se[cols] = np.sqrt(np.maximum(s2 * inv_xtwx[:, 1, 1], 0.0))
                 if return_ops:
-                    zo = xo[:, z_cols]
+                    zo = xo[:, z_cols_eff]
                     p_z = zo.shape[1]
                     if n_ok * p_z * p_z <= 30_000_000:
                         ztwz = (
@@ -400,7 +427,6 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
         y = y[:, None]
     subj = np.asarray(subjects).astype(str)
     n_obs, n_col = y.shape
-    p_dim = x.shape[1]
     w_arr = _prep_weights(w, y.shape)
 
     b1 = np.full(n_col, np.nan, dtype=np.float64)
@@ -414,7 +440,6 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
         a_null = np.full(n_col, np.nan, dtype=np.float64)
         e0_mat = np.zeros((n_col, n_obs), dtype=np.float64)
         e1_mat = np.zeros((n_col, n_obs), dtype=np.float64)
-        z_cols = [0, *range(2, p_dim)]
 
     ok_mat = np.isfinite(y)
     if w_arr is not None:
@@ -422,17 +447,17 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
 
     for ok, cols in _group_masks(ok_mat):
         n_ok = int(ok.sum())
-        if n_ok <= p_dim + 1:
+        pruned = _prune_design_cols(x[ok])
+        if pruned is None:
             continue
-        xo = x[ok]
-        if np.ptp(xo[:, 1]) <= 1e-12 or np.linalg.matrix_rank(xo) < p_dim:
-            continue
+        xo, z_cols_eff = pruned
+        p_eff = xo.shape[1]
         yo = y[np.ix_(ok, cols)]
         so = subj[ok]
         uniq_u, inv_u, cnt_u = np.unique(so, return_inverse=True, return_counts=True)
         n_u = len(uniq_u)
-        df_ols = n_ok - p_dim
-        zo = xo[:, z_cols] if return_ops else None
+        df_ols = n_ok - p_eff
+        zo = xo[:, z_cols_eff] if return_ops else None
 
         # Precompute shared unweighted design projections when w_arr is None.
         if w_arr is None:
@@ -440,7 +465,7 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
             xbar_u_s = np.column_stack(
                 [
                     np.bincount(inv_u, weights=xo[:, c], minlength=n_u) / w_sum_u
-                    for c in range(p_dim)
+                    for c in range(p_eff)
                 ]
             )
             xt_s = xo - xbar_u_s[inv_u]
@@ -472,7 +497,7 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
                     g0 = np.linalg.lstsq(zo, yo, rcond=None)[0]
                     r0 = yo - zo @ g0
                     r0_s = np.sqrt(n_u / max(n_u - zo.shape[1], 1))
-                    r1_s = np.sqrt(n_u / max(n_u - p_dim, 1))
+                    r1_s = np.sqrt(n_u / max(n_u - p_eff, 1))
                     l0_mat[np.ix_(cols, ok)] = l_ols[0][None, :]
                     l1_mat[np.ix_(cols, ok)] = l_ols[1][None, :]
                     a_null[cols] = g0[0]
@@ -495,8 +520,8 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
                 sb2_all = np.maximum(0.0, s2_ols_s - se2_all)
             bw_all = xt_s.T @ yt_all
             if return_ops:
-                zbar_u_s = xbar_u_s[:, z_cols]
-                zt_s = xt_s[:, z_cols]
+                zbar_u_s = xbar_u_s[:, z_cols_eff]
+                zt_s = xt_s[:, z_cols_eff]
                 a_wz_s = zt_s.T @ zt_s
                 bwz_all = zt_s.T @ yt_all
 
@@ -521,7 +546,7 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
                 xbar_u = np.column_stack(
                     [
                         np.bincount(inv_u, weights=wo * xo[:, c], minlength=n_u) / w_sum
-                        for c in range(p_dim)
+                        for c in range(p_eff)
                     ]
                 )
                 ybar_u = np.bincount(inv_u, weights=wo * yj, minlength=n_u) / w_sum
@@ -553,7 +578,7 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
                         )
                         r0_j = yj - zo @ g0_j
                         r0_s = np.sqrt(n_u / max(n_u - zo.shape[1], 1))
-                        r1_s = np.sqrt(n_u / max(n_u - p_dim, 1))
+                        r1_s = np.sqrt(n_u / max(n_u - p_eff, 1))
                         l0_mat[j, ok] = l0_j
                         l1_mat[j, ok] = l1_j
                         a_null[j] = g0_j[0]
@@ -621,8 +646,8 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
                     a_z = a_wz_s + (zbar_u_s * alpha[:, None]).T @ zbar_u_s
                     b_z = bwz_all[:, pos] + (zbar_u_s * alpha[:, None]).T @ ybar_u
                 else:
-                    zbar_u = xbar_u[:, z_cols]
-                    zt = xt[:, z_cols]
+                    zbar_u = xbar_u[:, z_cols_eff]
+                    zt = xt[:, z_cols_eff]
                     a_z = (zt * wo[:, None]).T @ zt + (zbar_u * alpha[:, None]).T @ zbar_u
                     b_z = (zt * wo[:, None]).T @ (yj - ybar_u[inv_u]) + (
                         zbar_u * alpha[:, None]
@@ -632,7 +657,7 @@ def _lmm_gls(x, y, subjects, w=None, *, need_se: bool = True, return_ops: bool =
                 r1_j = yj - xo @ beta
                 rank_z = zo.shape[1]
                 r0_s = np.sqrt(n_u / max(n_u - rank_z, 1))
-                r1_s = np.sqrt(n_u / max(n_u - p_dim, 1))
+                r1_s = np.sqrt(n_u / max(n_u - p_eff, 1))
                 l0_mat[j, ok] = l0_j
                 l1_mat[j, ok] = l1_j
                 a_null[j] = g0_j[0]
@@ -740,30 +765,48 @@ def _combine_split(
 
 def _bulk_shift(
     n: np.ndarray,
-    m_raw: np.ndarray,
+    m_use: np.ndarray,
     est_mask: np.ndarray,
     x: np.ndarray,
     *,
     subjects=None,
+    sv_m: np.ndarray | None = None,
+    min_cells: int = 2,
 ) -> np.ndarray:
-    """Adjusted donor-level bulk shift/slope over the estimable identity subset."""
-    D, _, J = m_raw.shape
+    """Adjusted donor-level bulk shift/slope over the estimable identity subset.
+
+    Uses the exact same ``min_cells`` support and DerSimonian-Laird precision weighting
+    (when ``sv_m`` is supplied) as ``_split`` so ``pairing_cov_shift = bulk_shift - total``
+    isolates genuine proportion-activity covariance shifts rather than OLS/WLS mismatch.
+    """
+    D, _, J = m_use.shape
     y = np.full((D, J), np.nan, dtype=np.float64)
+    sv_bulk = np.full((D, J), np.nan, dtype=np.float64) if sv_m is not None else None
     for j in range(J):
         ek = est_mask[:, j]
         if not ek.any():
             continue
         nj = n[:, ek]
-        mj = m_raw[:, ek, j]
-        ok = (nj > 0.0) & np.isfinite(mj)
+        mj = m_use[:, ek, j]
+        ok = (nj >= min_cells) & np.isfinite(mj)
         num = np.where(ok, nj * mj, 0.0).sum(axis=1)
         den = np.where(ok, nj, 0.0).sum(axis=1)
         with np.errstate(invalid="ignore", divide="ignore"):
             y[:, j] = np.where(den > 0.0, num / den, np.nan)
+            if sv_bulk is not None and sv_m is not None:
+                pj = np.where(
+                    den[:, None] > 0.0, np.where(ok, nj, 0.0) / np.maximum(den[:, None], 1.0), 0.0
+                )
+                svj = np.where(ok & np.isfinite(sv_m[:, ek, j]), sv_m[:, ek, j], 0.0)
+                sv_bulk[:, j] = np.where(den > 0.0, np.sum(pj * pj * svj, axis=1), np.nan)
     use_lmm = subjects is not None and len(np.unique(subjects)) < D
+    w_bulk = None
+    if sv_bulk is not None:
+        z_null = x[:, [0, *range(2, x.shape[1])]]
+        w_bulk = _dl_weights(z_null, y, sv_bulk, subjects=subjects if use_lmm else None)
     if use_lmm:
-        return _lmm_gls(x, y, subjects, need_se=False)[0]
-    return _ols(x, y, need_se=False)[0]
+        return _lmm_gls(x, y, subjects, w=w_bulk, need_se=False)[0]
+    return _ols(x, y, w=w_bulk, need_se=False)[0]
 
 
 def _split(
@@ -802,6 +845,8 @@ def _split(
             "bp": bp,
             "am": am,
             "bm": bm,
+            "q0": q0,
+            "q1": q1,
             "p_ops": res_p[4:],  # (l0, l1, a_null, e0, e1)
             "m_ops": res_m[4:],
         }
@@ -913,20 +958,38 @@ def _wild_cluster_pvals(
             m1_f = m0_f + bm_f[ek, j, :]
 
             # Joint null for total; marginal H0_p for composition/indirect_ref;
-            # marginal H0_m for activity/direct_ref; centered full-model for interaction_shift.
+            # marginal H0_m for activity/direct_ref; composite marginal-max for interaction_shift.
             t_b = np.where(ok_01, np.sum(q1 * e1 - q0 * e0, axis=0), np.nan)
             c_b = np.where(ok_01, np.sum(dq * 0.5 * (m1_f + m0_f), axis=0), np.nan)
             ind_b = np.where(ok_01, np.sum(dq * m0_f, axis=0), np.nan)
             a_b = np.where(ok_f01, np.sum(dm * 0.5 * (q1f + q0f), axis=0), np.nan)
             dir_b = np.where(ok_f01, np.sum(q0f * dm, axis=0), np.nan)
-            int_c = np.where(
-                ok_f01, np.sum((q1f - q0f) * bm_f[ek, j, :], axis=0) - obs6[5, j], np.nan
-            )
-            draws = np.vstack([t_b, c_b, a_b, dir_b, ind_b, int_c])
+            dq_obs = (ops["q1"][ek, j] - ops["q0"][ek, j])[:, None]
+            bm_obs = ops["bm"][ek, j][:, None]
+            int_h0p = np.where(ok_01, np.sum(dq * (bm_obs + dm), axis=0), np.nan)
+            int_h0m = np.where(ok_01, np.sum((dq_obs + dq) * dm, axis=0), np.nan)
+            draws = np.vstack([t_b, c_b, a_b, dir_b, ind_b, int_h0p])
 
         abs_d = np.abs(draws)
         for ci in range(6):
             if not np.isfinite(obs_abs[ci, j]):
+                continue
+            if ci == 5 and not continuous:
+                # Composite-null max p-value over H0_p (Delta q = 0) and H0_m (Delta m = 0).
+                ok_p = np.isfinite(int_h0p)
+                ok_m = np.isfinite(int_h0m)
+                p_list = []
+                if ok_p.any():
+                    ex_p = float(np.sum(np.abs(int_h0p[ok_p]) >= obs_abs[5, j] - 1e-12))
+                    p_list.append((ex_p + 1.0) / (float(np.sum(ok_p)) + 1.0))
+                if ok_m.any():
+                    ex_m = float(np.sum(np.abs(int_h0m[ok_m]) >= obs_abs[5, j] - 1e-12))
+                    p_list.append((ex_m + 1.0) / (float(np.sum(ok_m)) + 1.0))
+                if p_list:
+                    # Encode exact max p-value into exceed/valid ratio.
+                    p_max = max(p_list)
+                    valid[5, j] = float(n_boot)
+                    exceed[5, j] = max(0.0, p_max * (n_boot + 1.0) - 1.0)
                 continue
             ok_c = np.isfinite(abs_d[ci])
             if ok_c.any():
@@ -1224,6 +1287,7 @@ def contrast_tables(
         w_p = None
         w_m = None
         w_clr = None
+        sv_m = None
 
     comp6, est_mask, excluded_mass, neg_extrap, q0_adj, q1_adj, m0_adj, m1_adj, ops = _split(
         p,
@@ -1236,7 +1300,15 @@ def contrast_tables(
         return_ops=True,
     )
     total, comp, act, direct_ref, indirect_ref, interaction_shift = comp6
-    bulk_shift = _bulk_shift(n, m_raw, est_mask, x, subjects=subj_arr if use_lmm else None)
+    bulk_shift = _bulk_shift(
+        n,
+        m,
+        est_mask,
+        x,
+        subjects=subj_arr if use_lmm else None,
+        sv_m=sv_m if precision_weights else None,
+        min_cells=min_cells,
+    )
     pairing_cov_shift = bulk_shift - total
 
     est_all = est_mask.all(axis=1)
@@ -1250,6 +1322,12 @@ def contrast_tables(
             f"({', '.join(excluded_ids)}); max excluded fraction mass = {excluded_mass:.3f}. "
             "Remaining fractions were renormalised (no zero-filling)."
         )
+    if excluded_mass > 0.25:
+        warnings.append(
+            f"High excluded fraction mass ({excluded_mass:.1%} > 25%) in contrast split; "
+            "interpret renormalised composition/activity split with caution or reduce collinear "
+            "covariates."
+        )
     if neg_extrap:
         warnings.append(
             "Covariate-adjusted identity fraction prediction went negative for at least one "
@@ -1261,34 +1339,34 @@ def contrast_tables(
         uniq_u, cluster_inv = np.unique(subj_arr, return_inverse=True)
         n_clusters = len(uniq_u)
         if n_clusters >= 2:
-            loo = np.stack(
-                [
-                    _split(
-                        p[subj_arr != su],
-                        m[subj_arr != su],
-                        x[subj_arr != su],
-                        w_p=None if w_p is None else w_p[subj_arr != su],
-                        w_m=None if w_m is None else w_m[subj_arr != su],
-                        subjects=subj_arr[subj_arr != su],
-                        continuous=is_cont,
-                    )
-                    for su in uniq_u
-                ],
-                axis=0,
-            )  # (U, 6, J)
-            loo_bulk = np.stack(
-                [
+            loo_rows = []
+            loo_bulk_rows = []
+            for su in uniq_u:
+                km = subj_arr != su
+                c_i, em_i, *_ = _split(
+                    p[km],
+                    m[km],
+                    x[km],
+                    w_p=None if w_p is None else w_p[km],
+                    w_m=None if w_m is None else w_m[km],
+                    subjects=subj_arr[km],
+                    continuous=is_cont,
+                    return_info=True,
+                )
+                loo_rows.append(c_i)
+                loo_bulk_rows.append(
                     _bulk_shift(
-                        n[subj_arr != su],
-                        m_raw[subj_arr != su],
-                        est_mask,
-                        x[subj_arr != su],
-                        subjects=subj_arr[subj_arr != su],
+                        n[km],
+                        m[km],
+                        em_i,
+                        x[km],
+                        subjects=subj_arr[km],
+                        sv_m=None if (not precision_weights or sv_m is None) else sv_m[km],
+                        min_cells=min_cells,
                     )
-                    for su in uniq_u
-                ],
-                axis=0,
-            )  # (U, J)
+                )
+            loo = np.stack(loo_rows, axis=0)  # (U, 6, J)
+            loo_bulk = np.stack(loo_bulk_rows, axis=0)  # (U, J)
         else:
             loo = np.full((0, 6, J), np.nan, dtype=np.float64)
             loo_bulk = np.full((0, J), np.nan, dtype=np.float64)
@@ -1296,32 +1374,32 @@ def contrast_tables(
         cluster_inv = np.arange(D)
         n_clusters = D
         row_idx = np.arange(D)
-        loo = np.stack(
-            [
-                _split(
-                    p[row_idx != i],
-                    m[row_idx != i],
-                    x[row_idx != i],
-                    w_p=None if w_p is None else w_p[row_idx != i],
-                    w_m=None if w_m is None else w_m[row_idx != i],
-                    continuous=is_cont,
-                )
-                for i in range(D)
-            ],
-            axis=0,
-        )  # (D, 6, J)
-        loo_bulk = np.stack(
-            [
+        loo_rows = []
+        loo_bulk_rows = []
+        for i in range(D):
+            km = row_idx != i
+            c_i, em_i, *_ = _split(
+                p[km],
+                m[km],
+                x[km],
+                w_p=None if w_p is None else w_p[km],
+                w_m=None if w_m is None else w_m[km],
+                continuous=is_cont,
+                return_info=True,
+            )
+            loo_rows.append(c_i)
+            loo_bulk_rows.append(
                 _bulk_shift(
-                    n[row_idx != i],
-                    m_raw[row_idx != i],
-                    est_mask,
-                    x[row_idx != i],
+                    n[km],
+                    m[km],
+                    em_i,
+                    x[km],
+                    sv_m=None if (not precision_weights or sv_m is None) else sv_m[km],
+                    min_cells=min_cells,
                 )
-                for i in range(D)
-            ],
-            axis=0,
-        )  # (D, J)
+            )
+        loo = np.stack(loo_rows, axis=0)  # (D, 6, J)
+        loo_bulk = np.stack(loo_bulk_rows, axis=0)  # (D, J)
 
     def _jk(v):
         ok = np.isfinite(v)
@@ -1391,6 +1469,7 @@ def contrast_tables(
             "composition_share_se": share_se,
             "share_defined": np.isfinite(total) & np.isfinite(se[0]) & (np.abs(total) > 2 * se[0]),
             "n_estimable_identities": est_mask.sum(axis=0).astype(int),
+            "excluded_fraction_mass": float(excluded_mass),
         }
     )
 
@@ -1534,13 +1613,19 @@ def contrast_tables(
         else:
             w_pc = None
             w_mc = None
-        comp6_c, est_mask_c, *_ = _split(
+        comp6_c, est_mask_c, exc_mass_c, *_ = _split(
             pc, mc, x, w_p=w_pc, w_m=w_mc, subjects=subj_arr, continuous=is_cont, return_info=True
         )
         tc, cc, ac, direct_c, indirect_c, interaction_c = comp6_c
-        with np.errstate(invalid="ignore", divide="ignore"):
-            mc_raw = sc / nc[:, :, None]
-        bulk_c = _bulk_shift(nc, mc_raw, est_mask_c, x, subjects=subj_arr if use_lmm else None)
+        bulk_c = _bulk_shift(
+            nc,
+            mc,
+            est_mask_c,
+            x,
+            subjects=subj_arr if use_lmm else None,
+            sv_m=sv_mc if precision_weights else None,
+            min_cells=min_cells,
+        )
         with np.errstate(invalid="ignore", divide="ignore"):
             coarse_share = cc / tc
             interaction_share_c = interaction_c / tc
@@ -1558,6 +1643,8 @@ def contrast_tables(
                 "interaction_shift": interaction_c,
                 "interaction_share": interaction_share_c,
                 "composition_share": coarse_share,
+                "n_estimable_identities": est_mask_c.sum(axis=0).astype(int),
+                "excluded_fraction_mass": float(exc_mass_c),
             }
         )
         split["resolution_shift"] = coarse_share - share

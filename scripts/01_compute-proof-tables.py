@@ -466,6 +466,7 @@ def compute_fig4(st: ad.AnnData, st_long: ad.AnnData, out_dir: Path) -> dict:
         stratum_key="Status",
         identity_key="pbmc_lineage",
         batch_key="Site",
+        batch_mode="pool",
         n_permutations=N_PERM_GRN,
         seed=SEED,
     )
@@ -694,6 +695,68 @@ def compute_fig5(
     }
 
 
+def compute_tms_spleen(out_dir: Path) -> dict:
+    """Backed HDF5 Tabula Muris Senis Mouse Spleen validation (3,619 cells, 13 mice)."""
+    tms_path = Path("data/tms_spleen_clean.h5ad")
+    if not tms_path.exists():
+        return {"tms_skipped": True}
+    t0 = time.perf_counter()
+    tms = ad.read_h5ad(tms_path, backed="r")
+    try:
+        res_tms = bl.analyse(
+            tms,
+            donor_key="mouse_id",
+            identity_key="lineage",
+            stratum_key="age_group",
+            covariate_keys=["sex"],
+            contrast_groups=("young", "old"),
+            n_programmes=3,
+            n_genes=1500,
+            min_donors=4,
+            species="mouse",
+            size_factors="scran",
+            n_permutations=199,
+            seed=SEED,
+        )
+        # Continuous age slope across 3 / 18 / 24 months
+        obs_tms = tms.obs.copy()
+        obs_tms["age_months"] = obs_tms["age"].astype(str).str.rstrip("m").astype(float)
+        meta_m = obs_tms.groupby("mouse_id", observed=True)[["age_months", "sex"]].first()
+        tms_scores = res_tms.programmes.score(
+            tms.X,
+            tms.var_names.to_numpy(),
+            identities=obs_tms["lineage"].to_numpy(),
+        )
+        con_age = bl.contrast(
+            tms_scores,
+            donors=obs_tms["mouse_id"],
+            identities=obs_tms["lineage"],
+            groups=meta_m["age_months"],
+            covariates=meta_m[["sex"]],
+            names=res_tms.components["programme"].unique().tolist(),
+            exposure_type="continuous",
+            n_permutations=199,
+            seed=SEED,
+        )
+        n_cells, n_genes = tms.shape
+    finally:
+        tms.file.close()
+
+    res_tms.components.to_csv(out_dir / "tms_components.csv", index=False)
+    res_tms.contrast.split.to_csv(out_dir / "tms_age_group_contrast.csv", index=False)
+    con_age.split.to_csv(out_dir / "tms_age_months_slope.csv", index=False)
+    dt = time.perf_counter() - t0
+    tms_meta = {
+        "tms_cells": int(n_cells),
+        "tms_genes": int(n_genes),
+        "tms_mice_retained": int(res_tms.diagnostics["retained"]),
+        "tms_elapsed_sec": round(dt, 2),
+    }
+    (out_dir / "tms_spleen_summary.json").write_text(json.dumps(tms_meta, indent=2) + "\n")
+    print(f"[TMS] Backed scran spleen run computed in {dt:.1f}s -> {out_dir}")
+    return tms_meta
+
+
 def main() -> None:
     args = [a for a in sys.argv[1:] if a != "--force"]
     force = "--force" in sys.argv[1:]
@@ -741,6 +804,7 @@ def main() -> None:
     meta.update(m3)
     meta.update(compute_fig4(st, st_long, out_dir))
     meta.update(compute_fig5(st, coarse_split, coarse_map, out_dir))
+    meta.update(compute_tms_spleen(out_dir))
     meta["elapsed_sec"] = round(time.perf_counter() - t0, 2)
     (out_dir / "meta_summary.json").write_text(json.dumps(meta, indent=2) + "\n")
     print(f"ALL PROOF TABLES COMPUTED in {meta['elapsed_sec']}s -> {out_dir}")

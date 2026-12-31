@@ -158,8 +158,9 @@ def simulate(scenario="amplify", *, n_donors=40, cells_per_donor=120, seed=0) ->
     -------
     anndata.AnnData
         Simulated count matrix with ``donor``, ``identity``, ``batch``, ``stratum``
-        (and ``sample`` for ``"longitudinal"``) columns in ``obs``, plus ground-truth
-        loading metadata in ``uns["truth"]``.
+        (and ``sample`` for ``"longitudinal"``) columns in ``obs``, ground-truth cell
+        scores in ``obsm`` (``true_scores``, ``expected_scores``, ``biological_means``),
+        and ``scenario``, ``true_loadings``, and ``identity_markers`` in ``uns``.
     """
     if scenario not in SCENARIOS:
         raise ValueError(f"Unknown scenario {scenario!r}. Choose from {SCENARIOS}")

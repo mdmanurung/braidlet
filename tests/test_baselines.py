@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -44,10 +46,11 @@ def test_baselines_de_da_bridge_and_use_raw(tmp_path):
     ):
         assert (out / "baselines" / fname).exists()
 
-    written = res.plot(out / "figures", formats=("png",))
-    assert {"decomposition.png", "pairing.png", "contrast.png", "bridge.png"}.issubset(
-        {p.name for p in written}
-    )
+    if importlib.util.find_spec("matplotlib") is not None:
+        written = res.plot(out / "figures", formats=("png",))
+        assert {"decomposition.png", "pairing.png", "contrast.png", "bridge.png"}.issubset(
+            {p.name for p in written}
+        )
 
     de2 = bl.pseudobulk_de(
         adata, "donor", "identity", stratum_key="stratum", covariate_keys=["batch"], min_counts=1
@@ -276,5 +279,6 @@ def test_adapt_lemur_and_unified_bridge_with_lemur(tmp_path):
         n_permutations=19,
         seed=0,
     )
-    written = res.plot(tmp_path / "figs", formats=("png",), coexpression=co)
-    assert any(p.name == "coexpression.png" for p in written)
+    if importlib.util.find_spec("matplotlib") is not None:
+        written = res.plot(tmp_path / "figs", formats=("png",), coexpression=co)
+        assert any(p.name == "coexpression.png" for p in written)

@@ -24,11 +24,23 @@ The limitations of `braidlet` variance decomposition include:
 -   Complete-case support (`rare_identity_strategy="drop_donors"`) discards donors missing
     sparse subtypes; use `rare_identity_strategy="shrink"` on fine ontologies.
 
+:::{figure} figures/variance_decomposition_model.png
+:align: center
+:alt: Schematic of braidlet fold-centered cross-fitted programme discovery and exact four-way variance decomposition
+:width: 96%
+
+**Donor-level variance decomposition workflow.** Raw counts are screened and Varimax-rotated inside
+each donor-grouped cross-fit half (storing training gene means $c^{(A)}, c^{(B)}$ to keep held-out
+scoring unbiased), aggregated to per-donor-identity sufficient moments, noise-corrected, and
+partitioned identically into composition ($C$), activity ($A$), independent interaction ($I$), and
+signed donor pairing ($\Delta$).
+:::
+
 ```{topic} Tutorials:
 
 -   {doc}`/tutorials/quick_start/api_overview`
 -   {doc}`/tutorials/quick_start/data_loading`
--   {doc}`/tutorials/workflows/sparse_subtypes_eb`
+-   {doc}`/tutorials/workflows/contrasts_and_eb`
 ```
 
 ## Preliminaries
@@ -161,7 +173,8 @@ Pass `gene_sets` (a Python `dict` or `.gmt` path) or `scores_obsm` to bypass dis
 {func}`~braidlet.estimate` directly on any cell-by-programme score matrix:
 
 ```python
->>> gene_sets = {"ISG_IFN": ["IFI6", "ISG15", "IFIT3", "MX1"]}
+>>> # On real human PBMC data, pass gene symbols such as {"ISG_IFN": ["IFI6", "ISG15", "IFIT3", "MX1"]}
+>>> gene_sets = {"Module_A": list(adata.var_names[:6]), "Module_B": list(adata.var_names[6:12])}
 >>> res = bl.analyse(
 ...     adata,
 ...     donor_key="donor",
@@ -178,5 +191,5 @@ technical flags (`technical_flag`), and batch-stratified sensitivity (`batch_fla
 
 ```python
 >>> res.programme_checks[["programme", "reproducibility", "crossfit_min_cosine", "technical_flag"]]
->>> res.batch_sensitivity[["stratum", "programme", "delta_full", "delta_pooled", "batch_flag"]]
+>>> res.batch_sensitivity[["stratum", "programme", "unadjusted_delta", "batch_pooled_delta", "batch_flag"]]
 ```

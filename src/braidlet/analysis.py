@@ -89,8 +89,24 @@ class Analysis:
         and batch-blocked permutation ``delta_perm_p``).
     diagnostics
         Run settings, versions, ``support_mode``, cross-fit alignment metrics, and warnings.
+    genes
+        Optional per-programme gene loadings table.
+    stratum_reference
+        Optional per-stratum mean identity fractions.
+    support
+        Optional ``min_cells`` threshold sensitivity curve.
+    retention
+        Optional donor retention and cell-yield bias table.
+    batch_sensitivity
+        Optional batch-stratified variance decomposition sensitivity table.
     contrast
         Optional :class:`~braidlet.Contrast` for two-group or continuous exposures.
+    gene_screen
+        Optional genome-wide per-gene donor-signal screening table.
+    programme_checks
+        Optional per-programme split-half reproducibility, ``crossfit_min_cosine``, and QC flags.
+    rank_choice
+        Optional auto-rank split-half selection table.
     programmes
         Optional :class:`~braidlet.DonorProgrammes` learned during unsupervised discovery.
     de
@@ -251,6 +267,8 @@ class Analysis:
                     "activity_share",
                     "interaction_share",
                     "delta_share",
+                    "delta_share_low",
+                    "delta_share_high",
                     "delta_perm_p",
                 )
                 if c in self.components.columns
@@ -295,6 +313,7 @@ class Analysis:
                 ("interaction_shift", "interaction_shift"),
                 ("interaction_share", "interaction_share"),
                 ("total_fdr", "total_fdr"),
+                ("excluded_fraction_mass", "contrast_excluded_fraction_mass"),
             ):
                 if src_col in sp_id.columns and dst_col not in base.columns:
                     base[dst_col] = [
@@ -1043,8 +1062,10 @@ def analyse(
         Optional column in ``adata.obs`` giving capture/visit sample IDs when donors
         contribute repeated longitudinal or multi-sample observations.
     stratum_key
-        Optional donor-constant group column (e.g., disease status, timepoint, or numeric
-        exposure). Two levels automatically trigger :func:`braidlet.contrast`.
+        Optional donor-constant categorical group column (e.g., disease status or
+        timepoint). Two levels automatically trigger :func:`braidlet.contrast`. For
+        continuous numeric exposures (e.g., age or severity), pass cell scores to
+        :func:`braidlet.contrast` with ``exposure_type="continuous"``.
     batch_key
         Optional donor-constant batch/site/pool column used for batch-blocked permutation
         tests and :func:`braidlet.tl.batch_stratified_decomposition`.
@@ -1172,6 +1193,21 @@ def analyse(
         raise ValueError(f"Store on a fresh in-memory AnnData copy with unused {key_added!r} keys")
 
     strata = None if stratum_key is None else adata.obs[stratum_key]
+    if strata is not None:
+        if strata.isna().any():
+            raise ValueError(f"stratum_key {stratum_key!r} contains missing values")
+        if pd.api.types.is_numeric_dtype(strata) and not pd.api.types.is_bool_dtype(strata):
+            n_uniq_s = int(strata.nunique(dropna=True))
+            if n_uniq_s > 2:
+                # Reject continuous numeric strata where every/most donors form tiny strata.
+                n_don_raw = int(adata.obs[sample_key or donor_key].nunique())
+                if n_uniq_s > max(4, n_don_raw // max(min_donors, 2)):
+                    raise ValueError(
+                        f"stratum_key {stratum_key!r} looks like a continuous numeric variable "
+                        f"({n_uniq_s} unique values across {n_don_raw} samples). "
+                        "Run bl.analyse(..., stratum_key=None) and pass the numeric exposure to "
+                        "bl.contrast(..., exposure_type='continuous') instead."
+                    )
     batches = None if batch_key is None else adata.obs[batch_key]
     obs_sample_key = sample_key if sample_key is not None else donor_key
     obs_subject_key = donor_key if sample_key is not None else subject_key

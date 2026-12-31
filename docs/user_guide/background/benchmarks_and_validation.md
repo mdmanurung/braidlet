@@ -107,7 +107,7 @@ factors (`0.985–0.998`). Peak RSS (`47.7 GiB`) is dominated by dense `(981, 28
 
 ## 4. Stephenson COVID-19 & Tabula Muris Senis spleen summary
 
-Full tables and walkthroughs are documented in {doc}`/tutorials/validation/stephenson_and_tms`
+Full multi-atlas PBMC results are documented in {doc}`/user_guide/background/multi_atlas_synthesis`
 ({cite:p}`Stephenson2021,TabulaMurisSenis2020`). Across all five Stephenson proof suites
 (`135.6 s` single-core), `braidlet 0.9.0` reproduces:
 

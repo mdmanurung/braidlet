@@ -94,7 +94,11 @@ def test_coexpression_end_to_end_simpsons_vs_grn_differential_and_plot(tmp_path)
             index=[f"c{i}" for i in range(n_c)],
         ),
         var=pd.DataFrame(index=[f"G{g}" for g in range(12)]),
-        obsm={"regulons": pd.DataFrame(feat_mat, columns=feat_names)},
+        obsm={
+            "regulons": pd.DataFrame(
+                feat_mat, index=[f"c{i}" for i in range(n_c)], columns=feat_names
+            )
+        },
     )
 
     co = bl.coexpression(
@@ -114,7 +118,7 @@ def test_coexpression_end_to_end_simpsons_vs_grn_differential_and_plot(tmp_path)
     assert dis_p.loc[("M1", "M2"), "r_C"] > 0.80
     assert abs(dis_p.loc[("M1", "M2"), "r_A"]) < 0.10
 
-    assert dis_p.loc[("TF1", "TGT1"), "regime"] == "regulatory"
+    assert dis_p.loc[("TF1", "TGT1"), "regime"] == "intrinsic"
     assert dis_p.loc[("TF1", "TGT1"), "r_A_intra"] > 0.50
     assert abs(dis_p.loc[("TF1", "TGT1"), "r_C"]) < 0.10
 
@@ -124,7 +128,7 @@ def test_coexpression_end_to_end_simpsons_vs_grn_differential_and_plot(tmp_path)
     assert co.differential is not None
     diff_idx = co.differential.set_index(["feature_a", "feature_b"])
     assert diff_idx.loc[("TF1", "TGT1"), "diff_r_A"] > 0.40
-    assert diff_idx.loc[("TF1", "TGT1"), "diff_driver"] == "regulatory"
+    assert diff_idx.loc[("TF1", "TGT1"), "diff_driver"] == "intrinsic"
 
     co_gs = bl.coexpression(
         adata,

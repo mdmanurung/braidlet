@@ -22,15 +22,28 @@ The limitations of `braidlet` co-variation decomposition include:
 
 -   Undirected donor-level co-variation ($r_A$) does **not** establish directed transcriptional
     regulation or paracrine ligand–receptor signaling; it identifies co-varying donor states.
--   Under `batch_mode="block"` (default), only `delta_perm_p` is blocked by batch while point
-    correlations (`r_obs`, `r_C`, `r_A`, `r_Delta`) remain unadjusted across batches; use
-    `batch_mode="pool"` for multi-batch cohorts.
+-   When `batch_key` is supplied, `batch_mode` defaults to `"pool"` (pooling within valid
+    batches); explicitly passing `batch_mode="block"` only blocks `delta_perm_p` while leaving
+    point correlations unadjusted across batches.
 -   Capped at `max_features=250` by default to bound $O(D K F^2)$ jackknife memory.
+
+:::{figure} figures/coexpression_model.png
+:align: center
+:alt: Schematic of braidlet polarized composition-deconfounded donor co-variation decomposition
+:width: 96%
+
+**Polarized donor co-variation decomposition.** Within-identity quadratic log-depth residualization,
+EB noise-safe off-diagonal covariance debiasing ($-\gamma_g\gamma_h V_{gh}$), and default
+within-batch covariance pooling split the bulk correlation matrix $r_{\mathrm{obs}}$ identically
+into lineage-marker Simpson's paradox ($r_C$), within-lineage ($r_{A,\mathrm{intra}}$) and
+cross-lineage ($r_{A,\mathrm{inter}}$) intrinsic donor co-variation, and abundance–activity
+coupling ($r_I + r_\Delta$).
+:::
 
 ```{topic} Tutorials:
 
--   {doc}`/tutorials/workflows/coexpression_grn`
--   {doc}`/tutorials/validation/multi_atlas_pbmc`
+-   {doc}`/tutorials/workflows/coexpression_and_bridge`
+-   {doc}`/user_guide/background/multi_atlas_synthesis`
 ```
 
 ## Preliminaries
@@ -96,7 +109,7 @@ additivity. Between two strata, differential co-variation splits identically:
      - Independent interaction and abundance–co-variation pairing (null-centred on :math:`-r_I/(U-1)`).
      - ``r_I``, ``r_Delta``
    * - Edge regime
-     - ``compositional``, ``regulatory``, ``coupled_mixed``, or ``weak`` (threshold ``strong_r=0.45``).
+     - ``compositional``, ``intrinsic``, ``coupled_mixed``, or ``weak`` (threshold ``strong_r=0.45``).
      - ``regime``
    * - :math:`\Delta r_C,\; \Delta r_A,\; \Delta r_\Delta`
      - Between-stratum differential co-variation components with Welch or paired jackknife BH FDR.
@@ -109,9 +122,11 @@ additivity. Between two strata, differential co-variation splits identically:
   covariance-pooled batch under `batch_mode="pool"`, treating 2-donor batches as single
   leave-batch-out units) leave-one-subject-out jackknife SEs, refitting **both** quadratic
   log-depth residualization and EB shrinkage hyperparameters (`eb_shrink=True`) inside every
-  jackknife fold on sufficient moments.
+  jackknife fold on sufficient moments. Under `eb_shrink=True`, diagonal terms add exact
+  univariate posterior variance while off-diagonal terms subtract attenuated within-cell sampling
+  covariance $-\gamma_{dkg}\gamma_{dkh} V_{dk,gh}$ to preserve calibrated null FPR.
 - **Hypothesis testing & FDR**: Two-sided Student-$t$ $p$-values (`r_Delta` centred on its
-  exact finite-$U$ null expectation $-r_I / (U - 1)$) with Benjamini–Hochberg FDR
+  exact finite-$U$ or batch-pooled null expectation) with Benjamini–Hochberg FDR
   ({cite:p}`Benjamini1995`) across all tested pairs (`r_obs_fdr`, `r_A_fdr`, `r_Delta_fdr`),
   plus Welch (unpaired) or paired/partially-paired subject-clustered differential tests in
   `Coexpression.differential`.

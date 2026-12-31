@@ -59,8 +59,10 @@ Tidy table and model containers returned by `braidlet` workflows.
 
 ## Plotting (`bl.pl`)
 
-Headless matplotlib figures (requires `pip install 'braidlet[plot]'`). Every plotting helper
-exports publication-grade PDF/PNG figures alongside `source_data/*.csv`.
+Headless matplotlib figures (requires `pip install 'braidlet[plot]'`). Individual helpers
+(`decomposition`, `pairing`, `contrast`, `coexpression`, `bridge`) return `(fig, source_data)`
+tuples for customization, while {func}`~braidlet.pl.all` (and `res.plot(...)`) exports
+publication-grade PDF/PNG figures alongside `source_data/*.csv`.
 
 ```{eval-rst}
 .. autosummary::

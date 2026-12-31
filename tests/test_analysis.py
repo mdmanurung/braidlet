@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
 import sys
 
@@ -15,9 +16,10 @@ import braidlet as bl
 
 
 def test_lazy_imports_for_package_and_cli():
+    has_mpl = importlib.util.find_spec("matplotlib") is not None
+    pl_check = "assert hasattr(braidlet, 'pl')" if has_mpl else "assert 'pl' in braidlet.__all__"
     for code in (
-        "import sys, braidlet; assert 'matplotlib' not in sys.modules; "
-        "assert hasattr(braidlet, 'pl')",
+        f"import sys, braidlet; assert 'matplotlib' not in sys.modules; {pl_check}",
         "import sys, braidlet.cli; assert 'numpy' not in sys.modules "
         "and 'anndata' not in sys.modules",
     ):
@@ -278,7 +280,8 @@ def test_public_api_exports_summary_nan_padded_store_and_normalized(tmp_path):
     assert not hasattr(bl, "decompose")
     assert not hasattr(bl, "plot_all")
     assert hasattr(bl.tl, "decompose")
-    assert bl.pl.decomposition is bl.pl.plot_decomposition
+    if importlib.util.find_spec("matplotlib") is not None:
+        assert bl.pl.decomposition is bl.pl.plot_decomposition
 
     adata = bl.simulate("two_group", n_donors=20, cells_per_donor=80, seed=19)
     id_vals = adata.obs["identity"].astype(str).to_numpy()

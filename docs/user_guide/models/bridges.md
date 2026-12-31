@@ -13,8 +13,8 @@ The advantages of `braidlet` bridging are:
     with automatic column detection across common R and Python output schemas.
 -   Built-in moderated pseudobulk log2-CPM DE and CLR + Wilcoxon DA baselines (with paired
     `(1|donor)` GLS support and `backed="r"` chunked streaming) available via `baselines=True`.
--   Highlights sub-lineage discordances missed by coarse tables: `bidirectional_shift=True` in
-    Milo bridges ({cite:p}`Dann2022`) and `localized_did_de=True` in `LEMUR` bridges
+-   Highlights sub-lineage discordances missed by coarse tables: `milo_bidirectional=True` in
+    Milo bridges ({cite:p}`Dann2022`) and `localized_did_de=True` in adapted `LEMUR` tables
     ({cite:p}`AhlmannEltze2025`).
 
 The limitations of `braidlet` bridging include:
@@ -26,10 +26,21 @@ The limitations of `braidlet` bridging include:
     (default `30`), which captures dominant donor axes rather than every rare lineage-specific
     DE gene.
 
+:::{figure} figures/bridges_model.png
+:align: center
+:alt: Schematic of braidlet unified adapters bridging DE, DA, Milo, miloDE, and LEMUR onto one discordance regime map
+:width: 96%
+
+**Unified DE, DA, Milo, and LEMUR bridging.** `bl.bridge()` auto-adapts heterogeneous R and Python
+schemas onto `Analysis.bridge` and `Analysis.milo_bridge`, resolving concordant intrinsic DE,
+bulk-only compositional illusions, bulk-masked Simpson's cancellations, and sub-lineage
+heterogeneity while keeping `batch_flag` strictly orthogonal to biological `regime`.
+:::
+
 ```{topic} Tutorials:
 
--   {doc}`/tutorials/workflows/bridging_external_tools`
--   {doc}`/tutorials/validation/stephenson_and_tms`
+-   {doc}`/tutorials/workflows/coexpression_and_bridge`
+-   {doc}`/user_guide/background/benchmarks_and_validation`
 ```
 
 ## Preliminaries
@@ -61,13 +72,13 @@ neighbourhood bidirectionality:
      - :func:`~braidlet.tl.adapt_da` → ``res.bridge.identity_da_bridge``
    * - ``Milo`` / ``pertpy`` (``mdata["milo"].obs``)
      - ``nhood_annotation``, ``logFC``, ``SpatialFDR``, ``nhood_annotation_frac``
-     - :func:`~braidlet.tl.adapt_milo_da` → ``res.milo_bridge`` (``bidirectional_shift``)
+     - :func:`~braidlet.tl.adapt_milo_da` → ``res.milo_bridge`` (``milo_bidirectional``)
    * - ``miloDE``
      - ``identity``, ``nhood``, ``gene``, ``logFC``, ``fdr``
      - :func:`~braidlet.tl.adapt_milode` → ``res.milo_bridge``
    * - ``LEMUR``
      - ``neighborhood``, ``gene``, ``lfc``, ``adj_pval``, ``did_lfc``, ``did_adj_pval``
-     - :func:`~braidlet.tl.adapt_lemur` → ``res.milo_bridge`` (``localized_did_de``)
+     - :func:`~braidlet.tl.adapt_lemur` (``localized_did_de``) → ``res.milo_bridge``
 ```
 
 ## Inference
@@ -97,7 +108,7 @@ neighbourhood bidirectionality:
 ...     covariate_keys=["batch"],
 ...     baselines=True,
 ... )
->>> res.bridge.summary[["programme", "regime", "batch_flag", "n_de_top_genes"]]
+>>> res.bridge.summary[["programme", "regime", "batch_flag", "max_identity_de_overlap"]]
 ```
 
 ### Attaching external `PyDESeq2`, `crumblr`, or `Milo` tables
@@ -110,6 +121,6 @@ neighbourhood bidirectionality:
 ...     milo_da=mdata["milo"].obs,
 ...     fdr_cutoff=0.05,
 ... )
->>> res.milo_bridge[["identity", "frac_nhoods_sig", "bidirectional_shift"]]
+>>> res.milo_bridge[["identity", "milo_frac_nhoods_sig", "milo_bidirectional", "activity_mechanism"]]
 >>> bl.pl.bridge(res, de=res.de, da=res.da, milo_bridge=res.milo_bridge)
 ```

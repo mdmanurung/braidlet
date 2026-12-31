@@ -102,7 +102,12 @@ def main(argv=None):
     co_cmd.add_argument("--sample-key", help="Sample/visit ID in obs for repeated measures")
     co_cmd.add_argument("--stratum", help="Donor group in obs (two levels triggers differential)")
     co_cmd.add_argument("--batch-key", help="Donor-level batch column")
-    co_cmd.add_argument("--batch-mode", choices=("block", "pool"), default="block")
+    co_cmd.add_argument(
+        "--batch-mode",
+        choices=("block", "pool"),
+        default=None,
+        help="Batch handling (defaults to 'pool' when --batch-key is given)",
+    )
     co_cmd.add_argument("--layer", help="Count or expression layer (default X)")
     co_cmd.add_argument("--use-raw", action="store_true")
     co_cmd.add_argument("--normalized", action="store_true")
@@ -119,6 +124,12 @@ def main(argv=None):
     co_cmd.add_argument("--min-cells", type=int, default=2)
     co_cmd.add_argument("--min-donors", type=int, default=5)
     co_cmd.add_argument("--eb-shrink", action="store_true")
+    co_cmd.add_argument(
+        "--max-features",
+        type=int,
+        default=250,
+        help="Feature count guard (default 250; set 0 to disable)",
+    )
     co_cmd.add_argument("--n-permutations", type=int, default=199)
     co_cmd.add_argument("--strong-r", type=float, default=0.45)
     co_cmd.add_argument("--diff-r", type=float, default=0.35)
@@ -146,42 +157,46 @@ def main(argv=None):
         from .donor import read_gmt
 
         adata = ad.read_h5ad(args.h5ad, backed="r" if args.backed else None)
-        features = args.features
-        if args.gene_sets is not None:
-            features = read_gmt(args.gene_sets)
-        pairs = None
-        if args.pairs_csv is not None:
-            sep = "\t" if args.pairs_csv.suffix.lower() in (".tsv", ".txt") else ","
-            pairs = pd.read_csv(args.pairs_csv, sep=sep)
-        res = coexpression(
-            adata,
-            features=features,
-            donor_key=args.donor,
-            identity_key=args.identity_key,
-            sample_key=args.sample_key,
-            stratum_key=args.stratum,
-            batch_key=args.batch_key,
-            batch_mode=args.batch_mode,
-            layer=args.layer,
-            use_raw=args.use_raw,
-            normalized=args.normalized,
-            gene_symbol_col=args.gene_symbol_col,
-            scores_obsm=args.scores_obsm,
-            pairs=pairs,
-            contrast_groups=tuple(args.contrast_groups) if args.contrast_groups else None,
-            min_cells=args.min_cells,
-            min_donors=args.min_donors,
-            eb_shrink=args.eb_shrink,
-            n_permutations=args.n_permutations,
-            strong_r=args.strong_r,
-            diff_r=args.diff_r,
-            seed=args.seed,
-        )
-        res.write(args.out)
-        if args.plots and not res.pairs.empty:
-            res.plot(args.out / "coexpression")
-        if args.backed and getattr(adata, "file", None) is not None:
-            adata.file.close()
+        try:
+            features = args.features
+            if args.gene_sets is not None:
+                features = read_gmt(args.gene_sets)
+            pairs = None
+            if args.pairs_csv is not None:
+                sep = "\t" if args.pairs_csv.suffix.lower() in (".tsv", ".txt") else ","
+                pairs = pd.read_csv(args.pairs_csv, sep=sep)
+            max_feat = None if args.max_features <= 0 else int(args.max_features)
+            res = coexpression(
+                adata,
+                features=features,
+                donor_key=args.donor,
+                identity_key=args.identity_key,
+                sample_key=args.sample_key,
+                stratum_key=args.stratum,
+                batch_key=args.batch_key,
+                batch_mode=args.batch_mode,
+                layer=args.layer,
+                use_raw=args.use_raw,
+                normalized=args.normalized,
+                gene_symbol_col=args.gene_symbol_col,
+                scores_obsm=args.scores_obsm,
+                pairs=pairs,
+                contrast_groups=tuple(args.contrast_groups) if args.contrast_groups else None,
+                min_cells=args.min_cells,
+                min_donors=args.min_donors,
+                eb_shrink=args.eb_shrink,
+                max_features=max_feat,
+                n_permutations=args.n_permutations,
+                strong_r=args.strong_r,
+                diff_r=args.diff_r,
+                seed=args.seed,
+            )
+            res.write(args.out)
+            if args.plots and not res.pairs.empty:
+                res.plot(args.out / "coexpression")
+        finally:
+            if args.backed and getattr(adata, "file", None) is not None:
+                adata.file.close()
         summ = res.summary()
         if not summ.empty:
             print(summ.to_string(index=False))
@@ -244,30 +259,32 @@ def main(argv=None):
             "key_added": args.key_added,
         }
 
-    r = analyse(
-        a,
-        "donor" if demo else args.donor,
-        n_programmes=args.programmes,
-        n_genes=args.genes,
-        species=args.species,
-        size_factors=args.size_factors,
-        screen_in_folds=not args.no_screen_in_folds,
-        rare_identity_strategy=args.rare_identity_strategy,
-        min_donor_frac=args.min_donor_frac,
-        n_permutations=args.n_permutations,
-        baselines=args.baselines,
-        min_cells=args.min_cells,
-        min_donors=args.min_donors,
-        seed=args.seed,
-        **options,
-    )
-    r.write(args.out)
-    if args.plots:
-        r.plot(args.out / "figures")
-    if not demo and args.save_h5ad:
-        a.write_h5ad(args.out / "scored.h5ad")
-    if not demo and args.backed and getattr(a, "file", None) is not None:
-        a.file.close()
+    try:
+        r = analyse(
+            a,
+            "donor" if demo else args.donor,
+            n_programmes=args.programmes,
+            n_genes=args.genes,
+            species=args.species,
+            size_factors=args.size_factors,
+            screen_in_folds=not args.no_screen_in_folds,
+            rare_identity_strategy=args.rare_identity_strategy,
+            min_donor_frac=args.min_donor_frac,
+            n_permutations=args.n_permutations,
+            baselines=args.baselines,
+            min_cells=args.min_cells,
+            min_donors=args.min_donors,
+            seed=args.seed,
+            **options,
+        )
+        r.write(args.out)
+        if args.plots:
+            r.plot(args.out / "figures")
+        if not demo and args.save_h5ad:
+            a.write_h5ad(args.out / "scored.h5ad")
+    finally:
+        if not demo and args.backed and getattr(a, "file", None) is not None:
+            a.file.close()
 
     print(
         f"{r.diagnostics['status']}: {r.diagnostics['retained']}/{r.diagnostics['donors']} donors"
