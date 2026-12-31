@@ -1,11 +1,17 @@
 # Multi-Atlas Cohort Synthesis (2.99 Million PBMCs & Mouse Spleen)
 
 Standard single-cell cohort analyses test **differential expression (DE)** within individual
-cell types and **differential abundance (DA)** of cell-type proportions separately. Because
-these axes are modeled independently, routine workflows cannot determine whether an apparent
-expression shift reflects changes in cell-type proportions, true transcriptional regulation
-within fixed cell states, subtype replacement inside a broader lineage, or donor-level coupling
-between cell abundance and per-cell expression.
+cell types and **differential abundance (DA)** of cell-type proportions separately. As
+highlighted by the **DE–DA duality** in Bioconductor's *Orchestrating Single-Cell Analysis*
+(OSCA, {cite:p}`Amezquita2020`), DE and DA are two representations of the same per-cell
+expression matrix: refining annotations converts apparent within-lineage DE into
+between-subtype DA, and strong transcriptional state transitions crossing a clustering
+boundary manifest as DA. `braidlet` turns this qualitative duality into an exact quantitative
+framework—conserving total inter-donor expression variance across coarse and fine annotations,
+separating unambiguous cross-lineage compositional shifts from within-lineage fine-subtype
+shifts, measuring donor-level abundance–expression coupling, and auditing whether fine-subtype
+shifts lie on discrete versus overlapping cell boundaries without perturbing hard-label
+estimates.
 
 Using unified `braidlet` v1.0.0 (`seed = 0`, single-pass disk-backed streaming directly from
 `backed="r"` HDF5 files), we analyzed **four public human peripheral blood mononuclear cell
@@ -46,15 +52,16 @@ keeping total inter-donor expression variance identical across coarse and fine a
   and `IFIT3` at `1.07%`). Among lineage DE genes missed in bulk (`n = 20`), `65.0%` had
   opposing compositional and expression signs, and `5/20` reached cell-intrinsic `FDR < 0.05`
   (`CD82`, `KLF9`, `SRGN`, `LGALS9`, and `NKG7`).
-- **Separating subtype replacement from within-subtype activation:** Standard coarse-lineage
-  DE sees nearly identical cytotoxic increases in `CD8+` T cells (`+0.2155`) and natural killer
-  (NK) cells (`+0.1991`). Hierarchical lineage decomposition across `6` lineages and `42`
-  subtypes (retaining sparse myeloid subsets via a residual myeloid category with `0%` cell
-  loss) showed that **`90.8%`** of the `CD8+` T-cell cytotoxic increase came from **subtype
-  replacement** (naive-to-effector turnover), whereas **`95.6%`** of the NK-cell cytotoxic
-  increase came from **transcriptional upregulation within fixed NK subtypes**. For myeloid
-  alarmin expression (`+0.6798`), `65.7%` was within-subtype transcriptional activation and
-  `34.3%` was subtype turnover.
+- **Quantifying fine-subtype compositional shifts versus within-subtype activation:** Standard
+  coarse-lineage DE sees nearly identical cytotoxic increases in `CD8+` T cells (`+0.2155`)
+  and natural killer (NK) cells (`+0.1991`). Hierarchical lineage decomposition across `6`
+  lineages and `42` subtypes (retaining sparse myeloid subsets via a residual myeloid category
+  with `0%` cell loss) showed that **`90.8%`** of the `CD8+` T-cell cytotoxic increase was
+  accounted for by **fine-subtype compositional shifts** (reflecting either subtype turnover
+  or state transition across naive-to-effector boundaries), whereas **`95.6%`** of the NK-cell
+  cytotoxic increase remained **transcriptional upregulation within fixed NK subtypes**. For
+  myeloid alarmin expression (`+0.6798`), `65.7%` was within-subtype transcriptional activation
+  and `34.3%` was fine-subtype compositional shift.
 - **Uncovering masked severity trends, longitudinal recovery, and donor coupling:** Across
   clinical severity (`Healthy = 0` to `Critical = 5`), donor-average cytotoxic scores appeared
   flat (`model total = -0.0033` per step, `FDR = 0.848`), masking a significant cell-intrinsic
@@ -75,8 +82,9 @@ keeping total inter-donor expression variance identical across coarse and fine a
   directed sibling edges on the nearest-neighbor graph flagged `11` overlapping boundaries and
   classified the `25` parent-by-signature decompositions as `10` `clean`, `5` `caution_bleed`,
   and `10` `artifact_risk`—confirming NK and unconventional T-cell results as `clean`, flagging
-  `CD8+` T-cell cytotoxic turnover as `caution_bleed`, and marking myeloid (`4/5` signatures)
-  and B-lineage (`5/5`) boundaries as `artifact_risk` without perturbing point estimates.
+  `CD8+` T-cell cytotoxic fine-subtype shifts as `caution_bleed` (consistent with continuous
+  boundary overlap under the DE–DA duality), and marking myeloid (`4/5` signatures) and
+  B-lineage (`5/5`) boundaries as `artifact_risk` without perturbing point estimates.
 
 ### 2.2 Population aging PBMC cohort (OneK1K; 1.25 million cells from 981 donors across 75 sequencing pools; 6 lineages and 28 subtypes)
 
@@ -89,7 +97,7 @@ keeping total inter-donor expression variance identical across coarse and fine a
   expression into cell-type composition (`Naive_T` compositional share increased from `40.8%`
   to `73.7%`, `Cytotoxic_Senescent` from `51.1%` to `80.7%`, and `Myeloid_Inflammaging` from
   `53.2%` to `73.6%`).
-- **Separating compositional aging from cell-intrinsic aging and subtype replacement:** Across
+- **Separating compositional aging from cell-intrinsic aging and fine-subtype shifts:** Across
   continuous aging (`sex`-adjusted contrasts retaining `28/28` subtypes), interferon elevation
   (`+0.00346` per decade, `FDR = 0.003`) was **`89.4%`** compositional (`+0.00309`,
   `FDR = 0.0024`) with no significant cell-intrinsic trend (`+0.00037`, `FDR = 0.588`). Between
@@ -97,8 +105,9 @@ keeping total inter-donor expression variance identical across coarse and fine a
   `FDR = 0.262`), concealing a significant compositional shift (`+0.00590`, `FDR = 0.0030`).
   Hierarchical lineage decomposition of continuous aging (closure error `0.0`) showed that
   `CD8+` T-cell naive loss (`84.8%`) and `CD8+` / `CD4+` T-cell cytotoxic-senescent gains
-  (`78.9%` and `78.7%`) were predominantly subtype replacement, whereas NK-cell
-  cytotoxic-senescent aging was **`69.9%`** within-subtype transcriptional activation.
+  (`78.9%` and `78.7%`) were predominantly fine-subtype compositional shifts (turnover or
+  naive-to-memory state transitions), whereas NK-cell cytotoxic-senescent aging was
+  **`69.9%`** within-subtype transcriptional activation.
 - **Auditing reference-mapping confidence across 1.25 million cells & filtering technical programmes:**
   Streaming Azimuth mapping confidence scores across all `1,246,749` cells flagged
   **`27/28` subtypes** for significant between-pool confidence drift (`cDC1` $R^2 = 0.759$,
@@ -123,10 +132,10 @@ keeping total inter-donor expression variance identical across coarse and fine a
   across all `165` SLE samples with `22/22` subtypes retained showed no statistically
   significant differences across all six curated signatures (`Myeloid_Alarmin` expression
   `+0.063`, `FDR = 0.872`; composition `-0.334`, `FDR = 0.910`).
-- **Separating `CD8+` T-cell subtype replacement from NK-cell activation:** Replicating the
-  COVID-19 pattern, the SLE-associated `CytoT_GZMH` increase inside `CD8+` T cells was
-  **`75.9%–78.9%`** subtype replacement, whereas inside NK cells it was **`98.1%–98.9%`**
-  within-subtype transcriptional activation.
+- **Contrasting `CD8+` T-cell fine-subtype shifts against NK-cell within-subtype activation:**
+  Replicating the COVID-19 pattern, the SLE-associated `CytoT_GZMH` increase inside `CD8+` T
+  cells was **`75.9%–78.9%`** accounted for by fine-subtype compositional shifts, whereas
+  inside NK cells it was **`98.1%–98.9%`** within-subtype transcriptional activation.
 - **Detecting lupus-specific donor abundance–expression coupling:** An unsupervised Type I
   interferon programme (`P1`: `IFITM3`, `IFI6`, `ISG15`, `IFI44L`; reproducibility `0.989`)
   showed significant positive abundance–expression coupling in SLE patients (**`17.3%`** of
@@ -145,11 +154,11 @@ keeping total inter-donor expression variance identical across coarse and fine a
   donor-average myeloid alarmin expression was non-significant (`+0.0104`, `FDR = 0.655`),
   masking a significant cell-intrinsic highland elevation (`+0.0236`, `FDR = 0.008`) that
   replicated after excluding malaria-positive donors (`+0.0230`, `FDR = 0.008`).
-- **Quantifying batch inflation, subtype turnover, and donor coupling:** Random-effects batch
+- **Quantifying batch inflation, fine-subtype shifts, and donor coupling:** Random-effects batch
   adjustment across the `27` technical batches reduced median inter-donor variance by `29.2%`
   (median adjusted-to-unadjusted variance ratio `0.708`). Hierarchical lineage decomposition
-  split the highland `CD8+` T-cell cytotoxic increase (`+0.3163`) into **`54.4%`** subtype
-  replacement (`56.4%` excluding malaria) and `45.6%` within-subtype activation, and
+  split the highland `CD8+` T-cell cytotoxic increase (`+0.3163`) into **`54.4%`** fine-subtype
+  compositional shift (`56.4%` excluding malaria) and `45.6%` within-subtype activation, and
   within-community variance partitioning identified positive abundance–expression coupling in
   Papuan highland donors (`ISG_IFN` `+17.7%`, $p = 0.010$; `Cytotoxic` `+26.0%`, $p = 0.045$).
 
@@ -166,10 +175,12 @@ keeping total inter-donor expression variance identical across coarse and fine a
 ## 3. Cross-Cohort Summary of Hierarchical Lineage Decomposition
 
 Across all four human PBMC cohorts (maximum additive closure residual $\le 3.89 \times 10^{-16}$),
-hierarchical lineage decomposition consistently separated `CD8+` T-cell subtype replacement
-from NK-cell within-subtype transcriptional activation:
+hierarchical lineage decomposition consistently contrasted `CD8+` T-cell fine-subtype
+compositional shifts (reflecting either population turnover or state transitions across
+expression-defined subtype boundaries under the DE–DA duality) against NK-cell within-subtype
+transcriptional activation:
 
-| Cohort & Contrast | Broad Lineage | Gene Signature | Broad Lineage Shift | Within-Subtype Expression Change | Subtype Replacement (Turnover) | Subtype Replacement Share |
+| Cohort & Contrast | Broad Lineage | Gene Signature | Broad Lineage Shift | Within-Subtype Expression Change | Fine-Subtype Compositional Shift | Fine-Subtype Share |
 |---|---|---|---:|---:|---:|---:|
 | **Stephenson COVID-19 vs Healthy** | `CD8+` T cells (`4` subtypes) | `Cytotoxic` | `+0.2155` | `+0.0199` | **`+0.1956`** | **`90.8%`** |
 | **Stephenson COVID-19 vs Healthy** | NK cells (`5` subtypes) | `Cytotoxic` | `+0.1991` | **`+0.1905`** | `+0.0087` | **`4.4%`** (`95.6%` intrinsic) |
