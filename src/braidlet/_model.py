@@ -1775,7 +1775,72 @@ def _fit_activity_em_grouped(
     tau0_sq = np.maximum(0.1 * np.median(tau_sq), 1e-4)
     n_obs_s = obs_mask.sum(axis=1).astype(np.float64)
     log_p_sum_s = np.where(obs_mask, np.log(np.maximum(prec_obs, 1e-300)), 0.0).sum(axis=1)
+    multi_groups = [grp for grp in groups if len(grp) >= 2]
 
+    def _ecme_optimize_rho(
+        r_cur: np.ndarray,
+        gam_cur: np.ndarray,
+        om_cur: np.ndarray,
+        tau_cur: np.ndarray,
+    ) -> float:
+        """Exact ECME observed marginal log-likelihood update for rho in [0, 0.92].
+
+        Maximizes the exact observed Gaussian marginal log-likelihood directly over
+        groups with ``m >= 2``, eliminating EM missing-information drag when branches
+        or leaves sit near zero variance while guaranteeing monotone ``pen_ll``.
+        """
+        if not multi_groups:
+            return 0.0
+
+        def _neg_marg_ll(r_val: float) -> float:
+            tot = 0.0
+            for grp in multi_groups:
+                m = len(grp)
+                r_g = r_cur[grp]
+                p_g = prec_obs[grp]
+                bp = tree_bp_solve_grouped(tree, r_g, p_g, om_cur, tau_cur, r_val)
+                if use_global:
+                    eye_m = np.eye(m, dtype=np.float64)
+                    r_corr = (1.0 - r_val) * eye_m + r_val * np.ones((m, m), dtype=np.float64)
+                    d_u = np.zeros((m, m, l_n), dtype=np.float64)
+                    for k in range(m):
+                        u_k = np.zeros((m, l_n), dtype=np.float64)
+                        u_k[k, :] = gam_cur
+                        bp_uk = tree_bp_solve_grouped(tree, u_k, p_g, om_cur, tau_cur, r_val)
+                        d_u[k] = u_k - bp_uk.mu_hat
+                    c_mat = np.einsum("c,kc,jkc->kj", gam_cur, p_g, d_u)
+                    c_mat = 0.5 * (c_mat + c_mat.T)
+                    mat_xi = eye_m + c_mat @ r_corr
+                    sign_x, ld_x = np.linalg.slogdet(mat_xi)
+                    if sign_x <= 0:
+                        return 1e30
+                    v_xi = r_corr @ np.linalg.solve(mat_xi, eye_m)
+                    rhs_xi = np.einsum("c,kc,kc->k", gam_cur, p_g, r_g - bp.mu_hat)
+                    xi_g = v_xi @ rhs_xi
+                    mu_res = bp.mu_hat + np.einsum("k,krc->rc", xi_g, d_u)
+                    quad = float(np.sum(r_g * p_g * (r_g - mu_res)))
+                    tot += 0.5 * (bp.logdet + float(ld_x) + quad)
+                else:
+                    quad = float(np.sum(r_g * p_g * (r_g - bp.mu_hat)))
+                    tot += 0.5 * (bp.logdet + quad)
+            return tot
+
+        q0 = _neg_marg_ll(0.0)
+        res = spo.minimize_scalar(
+            _neg_marg_ll,
+            bounds=(0.0, 0.92),
+            method="bounded",
+            options={"xatol": 2e-3, "maxiter": 20},
+        )
+        r_opt = float(res.x) if np.isfinite(res.fun) else 0.0
+        return (
+            0.0
+            if (not np.isfinite(res.fun) or q0 <= float(res.fun) + 1e-8)
+            else float(np.clip(r_opt, 0.0, 0.92))
+        )
+
+    ecme_iters = {1, 4, 12, 28}
+    rho_updated_since_last = False
     prev_ll = -np.inf
     n_iter = 0
     for it in range(1, max_iter + 1):
@@ -1790,13 +1855,10 @@ def _fit_activity_em_grouped(
         a11 = 0.0
         b0 = np.zeros(l_n, dtype=np.float64)
         b1 = np.zeros(l_n, dtype=np.float64)
-        # Store per-group posteriors needed for M-step & rho update.
+        # Store per-group posteriors needed for M-step.
         delta_posts: list[
             tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]
         ] = []
-        m_list: list[int] = []
-        w_list: list[float] = []
-        b_list: list[float] = []
 
         for grp in groups:
             m = len(grp)
@@ -1883,39 +1945,15 @@ def _fit_activity_em_grouped(
                 b0 += del_hat_g @ ones_k
             delta_posts.append((k_g, xi_g, v_xi, del_hat_g, del_var_g, del_u))
 
-            # Collect within/between standardized sums for 1D exact EM rho M-step.
-            if m >= 2:
-                w_g = 0.0
-                b_g = 0.0
-                n_comp_g = 0
-                if use_global:
-                    s_xi = np.outer(xi_g, xi_g) + v_xi
-                    bg_c = float(s_xi.sum()) / m
-                    w_g += max(float(np.trace(s_xi)) - bg_c, 0.0)
-                    b_g += bg_c
-                    n_comp_g += 1
-                for a in range(l_n, m_n - 1):
-                    if valid_branch[a] and omega_sq[a] > 1e-10:
-                        s_ea = (np.outer(eta_hat_g[a], eta_hat_g[a]) + eta_var_g[a]) / omega_sq[a]
-                        bg_c = float(s_ea.sum()) / m
-                        w_g += max(float(np.trace(s_ea)) - bg_c, 0.0)
-                        b_g += bg_c
-                        n_comp_g += 1
-                for c in range(l_n):
-                    s_dc = (np.outer(del_hat_g[c], del_hat_g[c]) + del_var_g[c]) / max(
-                        tau_sq[c], 1e-10
-                    )
-                    bg_c = float(s_dc.sum()) / m
-                    w_g += max(float(np.trace(s_dc)) - bg_c, 0.0)
-                    b_g += bg_c
-                    n_comp_g += 1
-                m_list.append(m)
-                w_list.append(w_g)
-                b_list.append(b_g)
-                df_comp_last = n_comp_g
-
         pen_ll = ll - chung_eta * float(np.sum(np.log(tau_sq) + tau0_sq / tau_sq))
         if it > 2 and abs(pen_ll - prev_ll) < tol * (1.0 + abs(prev_ll)):
+            if not rho_updated_since_last and multi_groups:
+                rho_cand = _ecme_optimize_rho(r_obs, gamma, omega_sq, tau_sq)
+                rho_updated_since_last = True
+                if abs(rho_cand - rho) >= 2e-3:
+                    rho = rho_cand
+                    prev_ll = pen_ll
+                    continue
             break
         prev_ll = pen_ll
 
@@ -1964,9 +2002,13 @@ def _fit_activity_em_grouped(
         tau_sq = (e_del_tot + 2.0 * chung_eta * tau0_sq) / (s_n + 2.0 * chung_eta)
         tau_sq = np.maximum(tau_sq, 1e-8)
 
-        # M-step: exact 1D EM update for rho in [0, 0.92].
-        if m_list:
-            rho = _optimize_rho_1d(m_list, w_list, b_list, df_comp=df_comp_last)
+        # ECME step: exact observed marginal log-likelihood update for rho in [0, 0.92].
+        if multi_groups and it in ecme_iters:
+            r_post = np.where(obs_mask, y_safe - mu0[None, :], 0.0)
+            rho = _ecme_optimize_rho(r_post, gamma, omega_sq, tau_sq)
+            rho_updated_since_last = True
+        else:
+            rho_updated_since_last = False
 
     # Final E-step at converged (mu0, gamma, omega_sq, tau_sq, rho) + full L x L covariances.
     r_obs = np.where(obs_mask, y_safe - mu0[None, :], 0.0)
