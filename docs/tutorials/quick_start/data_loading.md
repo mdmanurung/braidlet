@@ -41,8 +41,8 @@ m = bl.fit(
 
 ## 3. Streaming >1M-cell atlases directly from disk (`backed="r"`)
 
-Pass a file path directly to `bl.fit()` (opens `backed="r"`, streams in chunks at `4.38 GiB`
-peak RSS on `1.25M`-cell OneK1K vs `54.07 GiB` in v0.9.0, and closes the HDF5 file
+Pass a file path directly to `bl.fit()` (opens `backed="r"`, streams in chunks at `2.72 GiB`
+curated-stream RSS on `1.25M`-cell OneK1K vs `54.1 GiB` in v0.9.0, and closes the HDF5 file
 automatically):
 
 ```python

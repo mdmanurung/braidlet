@@ -9,9 +9,9 @@ without ever re-reading the HDF5 file.
 
 ## Do I need to run `bl.fit()` inside a high-memory node on 1M+ cells?
 No. Pass an `.h5ad` path (or `ad.read_h5ad(path, backed="r")`) directly to `bl.fit()`. Cells
-stream in `8,192`–`16,384`-row chunks into tiny immutable sufficient statistics (`4.38 GiB` peak
-RSS on `1.25M`-cell OneK1K vs `54.07 GiB` in v0.9.0 — a `12.3×` RAM reduction — compressing
-into a `1.9 MiB` detached bundle), and the HDF5 handle is closed immediately. Save the detached
+stream in `8,192`–`16,384`-row chunks into tiny immutable sufficient statistics (`2.72 GiB`
+curated-stream RSS / `8.93 GiB` full-suite peak on `1.25M`-cell OneK1K vs `54.1 GiB` in v0.9.0),
+and the HDF5 handle is closed immediately. Save the detached
 model with `m.save("fit_dir")` and run `.variance()`, `.contrast()`, and `.telescoping()`
 offline without touching the `.h5ad` file again.
 
@@ -43,5 +43,5 @@ are reported side by side.
 ## Does `annotation_audit()` modify my contrast or variance estimates?
 Never. Soft-averaging or confidence-threshold censoring injects severe artificial DE/DA bias
 whenever classifier certainty varies across disease or batch. `m.annotation_audit(adata, ...)`
-runs strictly as a non-destructive 4-mode chunked diagnostic (`< 29 MiB` at 1.25M cells) and
+runs strictly as a non-destructive 4-mode chunked diagnostic (`0.2 MiB` RSS delta at 1.25M cells) and
 flags bleed-fragile parent shifts in `m.telescoping(audit=True)`.

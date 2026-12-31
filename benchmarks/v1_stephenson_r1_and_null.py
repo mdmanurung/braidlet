@@ -370,7 +370,7 @@ def main() -> None:
         "R_Null_1_fpr_pass": bool(min(main_null_fprs) >= 0.015 and max(main_null_fprs) <= 0.085),
     }
     summary = {
-        "braidlet_version": f"{bl.__version__}-v1-stage-a",
+        "braidlet_version": str(bl.__version__),
         "elapsed_s": round(time.perf_counter() - t0, 2),
         "stream_s": round(dt_stream, 2),
         "peak_rss_gib": round(_peak_rss_gib(), 3),

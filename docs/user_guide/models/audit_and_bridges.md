@@ -11,13 +11,13 @@ connects `braidlet` outputs to external DE, DA, and neighbourhood tools.
 :alt: Chunked 4-mode annotation audit and external DE/DA/Milo/LEMUR bridges
 :class: img-fluid
 
-Four-mode chunked streaming annotation audit (`< 29 MiB` RSS delta at 1.25M cells, left) and
+Four-mode chunked streaming annotation audit (`0.2 MiB` RSS delta at 1.25M cells, left) and
 unified external-tool adapters in `m.bridge()` (right).
 :::
 
 ## Four-mode chunked `annotation_audit()`
 
-Streams cells in `16,384`-row chunks (verified at `4.9 s` and `28.2 MiB` RSS delta on `1.25M`
+Streams cells in `16,384`-row chunks (verified at `11.5 s` and `0.2 MiB` RSS delta on `1.25M`
 cells) across four input modes:
 
 1. **Leaf probabilities (`probs_obsm`)**: DataFrame columns aligned by label name; computes

@@ -14,8 +14,8 @@
 
 ### Statistical & Systems Upgrades
 - **Extract-and-detach streaming (`_stream.py`)**: Single-pass Chan online merge into immutable
-  `(counts, sums, sse, sum_inv_lib)` (`4.38 GiB` peak RSS / `251 s` on `1.25M`-cell OneK1K vs
-  `54.07 GiB` in v0.9.0; `1.9 MiB` offline bundle), `.save()`/`.load()`
+  `(counts, sums, sse, sum_inv_lib)` (`2.72 GiB` curated-stream RSS / `271 s` on `1.25M`-cell OneK1K vs
+  `54.1 GiB` in v0.9.0), `.save()`/`.load()`
   with `manifest.json` preserving leading-zero sample IDs and sample-consistent `NaN` metadata.
 - **Messy real ontologies (`CellTypeTree`)**: Handles 1–5+ tiers, HLCA/Perez trailing missing
   values (`Parent::unspecified` vs early-terminating leaves), interior-hole rejection,
@@ -34,8 +34,8 @@
   univariate $Z$-fitted WLS/GLS activity shifts, **Louis observed-information EM wild-cluster
   bootstrap** (`0.050–0.054` empirical FPR on real Stephenson 6->42 counts), and exact bottom-up
   cascading telescoping (binary midpoint + scale-invariant continuous quotient rule).
-- **4-mode chunked `annotation_audit()` (`_audit.py`)**: Streams `16k`-row chunks (`< 29 MiB`
-  at `1.25M` cells) across `probs_obsm`, `conf_obs`, `tier_probs_obsm`, and zero-diagonal kNN
+- **4-mode chunked `annotation_audit()` (`_audit.py`)**: Streams `16k`-row chunks (`0.2 MiB`
+  RSS delta at `1.25M` cells) across `probs_obsm`, `conf_obs`, `tier_probs_obsm`, and zero-diagonal kNN
   `connectivities_obsp`, attaching non-destructive `telescoping_qc_status`.
 - **Hardened ecosystem `bridge()` (`_bridge.py`)**: Fixed unnamed-index `crumblr`, `PyDESeq2`
   dicts/MultiIndex, `scanpy` `group` column handling, `scCODA`, `Milo`, `miloDE`, and `LEMUR`.

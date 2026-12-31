@@ -84,6 +84,7 @@ class Braidlet:
         identity_key: str | Sequence[str] = "identity",
         batch_key: str | None = None,
         genes: pd.DataFrame | None = None,
+        programmes=None,
         programme_checks: pd.DataFrame | None = None,
         audit: AnnotationAuditResult | None = None,
         metadata: dict | None = None,
@@ -98,6 +99,7 @@ class Braidlet:
         )
         self.batch_key = None if batch_key is None else str(batch_key)
         self.genes = genes
+        self.programmes = programmes
         self.programme_checks = programme_checks
         self.audit = audit
         self.metadata: dict = {} if metadata is None else dict(metadata)
@@ -227,14 +229,27 @@ class Braidlet:
                 )
                 obs_d = adata.obs
                 s_col = donor_key if sample_key is None else sample_key
+                id_vals_disc = obs_d[id_for_disc].astype(str).to_numpy()
+                if isinstance(identity_key, str) and identity_tree is not None:
+                    id_vals_disc = np.asarray(
+                        [str(identity_tree.get(v, v)) for v in id_vals_disc], dtype=str
+                    )
+                subj_map = None
+                if sample_key is not None:
+                    s_series = obs_d[s_col].astype(str)
+                    d_series = obs_d[donor_key].astype(str)
+                    subj_map = (
+                        pd.DataFrame({"_s": s_series.to_numpy(), "_d": d_series.to_numpy()})
+                        .drop_duplicates("_s")
+                        .set_index("_s")["_d"]
+                        .to_dict()
+                    )
                 disc = discover_programmes(
                     x_disc,
                     g_disc,
                     obs_d[s_col].astype(str).to_numpy(),
-                    obs_d[id_for_disc].astype(str).to_numpy(),
-                    subjects=obs_d[donor_key].astype(str).to_numpy()
-                    if sample_key is not None
-                    else None,
+                    id_vals_disc,
+                    subjects=subj_map,
                     n_programmes=n_p,
                     n_genes=n_genes_screen,
                     species=species,
@@ -297,6 +312,7 @@ class Braidlet:
                 identity_key=identity_key,
                 batch_key=batch_key,
                 genes=prog_genes_df,
+                programmes=prog_obj,
                 programme_checks=prog_checks_df,
                 metadata={
                     "source_path": str(opened_path) if opened_path is not None else None,

@@ -7,8 +7,8 @@
 
 1. **Single-pass extract-and-detach streaming (`bl.fit`)**: Streams in-RAM or `backed="r"`
    `AnnData` chunks once via Chan's online merge into immutable leaf sufficient statistics
-   `(counts, sums, sse, sum_inv_lib)` and immediately detaches `adata` (`4.38 GiB` peak RSS on
-   `1.25M`-cell OneK1K vs `54.07 GiB` in v0.9.0; `1.9 MiB` saved bundle). Supports curated `gene_sets` (dict or `.gmt`), Stage-1 OOF `DonorProgrammes`,
+   `(counts, sums, sse, sum_inv_lib)` and immediately detaches `adata` (`2.72 GiB` curated-stream RSS on
+   `1.25M`-cell OneK1K vs `54.1 GiB` in v0.9.0). Supports curated `gene_sets` (dict or `.gmt`), Stage-1 OOF `DonorProgrammes`,
    `scores_obsm`, `scores_obs`, or individual `genes`.
 2. **Multi-tier ontology (`CellTypeTree`) & exogenous Level-1 noise**: Supports 1–5+ tiers from
    `identity_key=[L1, L2, ...]` or `identity_tree={child: parent}` (handling HLCA/Perez
@@ -32,7 +32,7 @@
    p-values, and recurses bottom-up to separate child intrinsic activation from sub-lineage
    turnover.
 6. **Non-destructive audits, ecosystem bridges & plots**: Streams 4-mode `m.annotation_audit`
-   (`< 29 MiB` at 1.25M cells), links external `PyDESeq2`/`dreamlet`/`crumblr`/`scCODA`/
+   (`0.2 MiB` RSS delta at 1.25M cells), links external `PyDESeq2`/`dreamlet`/`crumblr`/`scCODA`/
    `Milo`/`miloDE`/`LEMUR` tables via `m.bridge()`, persists offline via `m.save()` /
    `Braidlet.load()`, and renders headless figures via `bl.pl`.
 

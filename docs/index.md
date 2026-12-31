@@ -59,7 +59,7 @@ longitudinal contrasts, chunked annotation audits, offline `.save()`/`.load()`, 
 :link-type: doc
 
 Answers on messy multi-tier ontologies, `batch_mode="adjust"`, `P::other`, raw UMI counts,
-and scaling to `1.25M` cells in `4.38 GiB` RAM (`12.3×` less than v0.9.0).
+and scaling to `1.25M` cells in `2.72 GiB` curated-stream RAM (`19.8×` less than v0.9.0).
 :::
 
 :::{grid-item-card} GitHub {octicon}`mark-github;1em;`

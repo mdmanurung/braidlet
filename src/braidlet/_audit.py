@@ -65,14 +65,23 @@ def _align_prob_columns(
     return None, False
 
 
-def _zero_diag_row_norm_csr(w_csr: sparse.csr_matrix) -> sparse.csr_matrix:
-    """Strip self-loops (W_ii = 0) and row-normalize CSR connectivities safely."""
-    w = w_csr.tocsr(copy=True).astype(np.float64)
-    w.setdiag(0.0)
-    w.eliminate_zeros()
-    row_sum = np.asarray(w.sum(axis=1)).ravel()
-    inv = np.where(row_sum > 0.0, 1.0 / np.maximum(row_sum, 1e-300), 0.0)
-    return sparse.diags(inv) @ w
+def _encode_obs_key(series: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+    """Return sorted string IDs and int64 codes without expanding Categorical to N strings."""
+    if isinstance(series.dtype, pd.CategoricalDtype):
+        codes = series.cat.codes.to_numpy(dtype=np.int64, copy=False)
+        cats = np.asarray([str(x) for x in series.cat.categories], dtype=str)
+        if len(codes) == 0 or (codes >= 0).all():
+            present = np.unique(codes)
+            present_str = cats[present]
+            if len(np.unique(present_str)) == len(present_str):
+                order = np.argsort(present_str, kind="mergesort")
+                ids = present_str[order]
+                remap = np.full(len(cats), -1, dtype=np.int64)
+                remap[present[order]] = np.arange(len(ids), dtype=np.int64)
+                return ids, remap[codes]
+    vals = series.astype(str).to_numpy()
+    raw_ids, inv = np.unique(vals, return_inverse=True)
+    return np.asarray([str(x) for x in raw_ids], dtype=str), inv.astype(np.int64, copy=False)
 
 
 def _donor_clustered_test(
@@ -217,15 +226,18 @@ def annotation_audit(
     if len(lc) != n_cells:
         raise ValueError("leaf_codes length must match obs rows")
 
-    donor_vals = obs[donor_key].astype(str).to_numpy()
-    sample_vals = donor_vals if sample_key is None else obs[sample_key].astype(str).to_numpy()
-    sample_ids_raw, s_code = np.unique(sample_vals, return_inverse=True)
-    sample_ids = np.asarray([str(x) for x in sample_ids_raw], dtype=str)
+    s_key = donor_key if sample_key is None else sample_key
+    sample_ids, s_code = _encode_obs_key(obs[s_key])
     s_n = len(sample_ids)
 
-    # Map sample -> biological donor ID and sample-level covariates/exposure/batch.
-    first_cell_s = np.array([int(np.flatnonzero(s_code == i)[0]) for i in range(s_n)])
-    donor_by_s = donor_vals[first_cell_s]
+    # Map sample -> biological donor ID and sample-level covariates/exposure/batch in O(N) time.
+    first_cell_s = np.empty(s_n, dtype=np.int64)
+    first_cell_s[s_code[::-1]] = np.arange(n_cells - 1, -1, -1, dtype=np.int64)
+    donor_by_s = (
+        sample_ids
+        if sample_key is None
+        else obs[donor_key].iloc[first_cell_s].astype(str).to_numpy()
+    )
 
     # Build exposure design matrix cleanly (respecting keep_mask & NaNs!).
     x_exp = None
@@ -297,8 +309,7 @@ def annotation_audit(
     mode_used = "unknown"
     calibrated_probs = True
     prob_perm: np.ndarray | None = None
-    w_norm_csr: sparse.csr_matrix | None = None
-    z_hard_csr: sparse.csr_matrix | None = None
+    w_raw_csr: sparse.csr_matrix | None = None
 
     if probs is not None:
         if getattr(probs, "ndim", 2) == 1:
@@ -311,10 +322,8 @@ def annotation_audit(
     elif connectivities is not None:
         mode_used = "connectivities_spmm"
         calibrated_probs = False
-        w_norm_csr = _zero_diag_row_norm_csr(connectivities)
-        z_hard_csr = sparse.csr_matrix(
-            (np.ones(n_cells, dtype=np.float64), (np.arange(n_cells), lc)),
-            shape=(n_cells, l_n),
+        w_raw_csr = (
+            connectivities if sparse.isspmatrix_csr(connectivities) else connectivities.tocsr()
         )
     elif conf_obs_keys is not None:
         mode_used = "conf_obs_keys"
@@ -396,8 +405,22 @@ def annotation_audit(
             rs = q_c.sum(axis=1, keepdims=True)
             return np.divide(q_c, rs, out=np.zeros_like(q_c), where=rs > 0.0)
         if mode_used == "connectivities_spmm":
-            assert w_norm_csr is not None and z_hard_csr is not None
-            return np.asarray((w_norm_csr[start:stop] @ z_hard_csr).toarray(), dtype=np.float64)
+            assert w_raw_csr is not None
+            blk_n = stop - start
+            indptr = w_raw_csr.indptr[start : stop + 1]
+            p0, p1 = int(indptr[0]), int(indptr[-1])
+            q_blk = np.zeros((blk_n, l_n), dtype=np.float64)
+            if p1 > p0:
+                cols = w_raw_csr.indices[p0:p1]
+                vals = np.asarray(w_raw_csr.data[p0:p1], dtype=np.float64)
+                row_counts = np.diff(indptr)
+                rows_local = np.repeat(np.arange(blk_n, dtype=np.int64), row_counts)
+                keep = (cols != (rows_local + start)) & (vals != 0.0)
+                if keep.any():
+                    np.add.at(q_blk, (rows_local[keep], lc[cols[keep]]), vals[keep])
+                    rs = q_blk.sum(axis=1, keepdims=True)
+                    q_blk = np.divide(q_blk, rs, out=np.zeros_like(q_blk), where=rs > 0.0)
+            return q_blk
         return None
 
     # Precompute leaf -> ancestor node indices for O(depth) accumulation per cell.

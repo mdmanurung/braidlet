@@ -113,7 +113,7 @@ def main(argv=None) -> None:
         )
         vdf = model.variance(n_permutations=args.n_permutations, seed=args.seed)
         con = None
-        if args.scenario in ("two_group", "longitudinal"):
+        if args.scenario in ("two_group", "longitudinal", "hierarchical"):
             con = model.contrast(
                 "stratum", covariates=("batch",), n_permutations=args.n_permutations, seed=args.seed
             )

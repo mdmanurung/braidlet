@@ -1,8 +1,8 @@
 # Statistical Theory
 
 This reference collects the exact finite-sample algebraic identities, noise corrections,
-Empirical-Bayes posterior expectations, WLS/GLS contrast equations, and polarized co-variation
-derivations implemented in `braidlet`.
+Empirical-Bayes posterior expectations, WLS/GLS contrast equations, bottom-up telescoping, and
+chunked annotation audit definitions implemented in `braidlet`.
 
 ## 1. Four-way variance decomposition
 
@@ -167,7 +167,7 @@ the direct parent-level GLS fit isolates `parent_pairing_gap`.
 
 Hard discrete partitions can blur continuous differentiation trajectories or low-confidence
 boundaries between sibling subtypes. Without perturbing the hard-tree Tree-BHDM point estimates,
-`braidlet` streams cell-level uncertainty inputs in `16k`-row chunks (`< 29 MiB` RSS delta at
+`braidlet` streams cell-level uncertainty inputs in `16k`-row chunks (`0.2 MiB` RSS delta at
 `1.25M` cells) across four modes:
 
 1. **Mode A (`probs_obsm`)**: Soft leaf posteriors $P_{i\ell}$ compute exact Shannon entropy,

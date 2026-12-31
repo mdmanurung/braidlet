@@ -6,6 +6,7 @@ non-destructive annotation audits, offline `.save()`/`.load()`, and external too
 ```{toctree}
 :maxdepth: 1
 
+workflows/worked_examples_activity_vs_mixed
 workflows/hierarchical_telescoping_and_audit
 workflows/bridge_and_offline_workflows
 ```

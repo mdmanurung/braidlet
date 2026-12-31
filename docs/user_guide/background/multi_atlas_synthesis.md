@@ -1,79 +1,182 @@
-# Multi-Atlas PBMC Synthesis (2.99M Cells)
+# Multi-Atlas Cohort Synthesis (2.99 Million PBMCs & Mouse Spleen)
 
-Unified post-refactor validation of `braidlet 0.9.0` (`seed=0`, marginal-null wild-cluster
-contrasts, quadratic depth-adjusted co-variation with in-fold EB/depth jackknife refitting,
-fold-screened `reproducibility()` + `crossfit_min_cosine`, and EB-aware
-`batch_stratified_decomposition`) across **four public human PBMC atlases** totaling
-**2,987,873 PBMCs across 1,554 independent donors** ({cite:p}`Fachrul2026,Perez2022,Yazar2022,Stephenson2021`).
+Standard single-cell cohort analyses test **differential expression (DE)** within individual
+cell types and **differential abundance (DA)** of cell-type proportions separately. Because
+these axes are modeled independently, routine workflows cannot determine whether an apparent
+expression shift reflects changes in cell-type proportions, true transcriptional regulation
+within fixed cell states, subtype replacement inside a broader lineage, or donor-level coupling
+between cell abundance and per-cell expression.
 
-## 1. Cohort scale, runtime & Empirical-Bayes retention rescue
+Using unified `braidlet` v1.0.0 (`seed = 0`, single-pass disk-backed streaming directly from
+`backed="r"` HDF5 files), we analyzed **four public human peripheral blood mononuclear cell
+(PBMC) atlases** totaling **2,987,873 filtered cells across 1,554 independent donors**
+({cite:p}`Stephenson2021,Yazar2022,Perez2022,Fachrul2026`), alongside **Tabula Muris Senis
+mouse spleen** ({cite:p}`TabulaMurisSenis2020`).
 
-| Atlas | Filtered Cells | Donors (Samples) | Identities (Fine / Coarse) | Covariates / Batches | Runtime (Peak RSS) | Complete-Case (`min_cells=2`) | `shrink` Retained (`eb_delta_attenuation`) |
-|---|---:|---:|---:|---|---:|---:|---:|
-| **Indonesia PBMC** ({cite:p}`Fachrul2026`) | 432,659 | 199 (206; 7 paired) | 12 / 6 | 27 batches, sex, age, proc. time | `1,045.7 s` (`50.0 GiB`) | 44 / 199 (`22.1%`) | **199 / 199 (`100%`)** (`0.96`) |
-| **Perez SLE** ({cite:p}`Perez2022`) | 1,251,319 | 261 (274; 11 paired) | 22 / 10 | cohort, sex, age, ancestry | `2,116.6 s` (`31.2 GiB`) | 85 / 261 (`32.6%`) | **261 / 261 (`100%`)** (`0.96–0.97`) |
-| **OneK1K** ({cite:p}`Yazar2022`) | 1,246,749 | 981 (981) | 28 / 6 | 75 pools, sex, age (19–97) | `4,606.5 s` (`58.8 GiB`) | 0 / 981 (`0.0%`) | **981 / 981 (`100%`)** (`0.91–0.97`) |
-| **Stephenson COVID-19** ({cite:p}`Stephenson2021`) | 57,146 | 113 (113 + 10 paired) | 42 / 6 | 3 sites, sex | `135.6 s` (`< 4 GiB`) | 0 / 113 (`0.0%`) | **113 / 113 (`100%`)** (`0.42–0.84`) |
-| **Total (4 PBMC Atlases)** | **2,987,873** | **1,554** | **12–42 fine** | — | — | **129 / 1,554 (`8.3%`)** | **1,554 / 1,554 (`100%`)** |
+## 1. Cohort Scale, Memory Efficiency & Full Cell Retention
 
-Complete-case filtering discards **91.7%** of donors on standard fine-subtype annotations due
-to structural zeros (`cDC1`, `ASDC`, `pDC`, `Plasmablast`), whereas within-stratum EB shrinkage
-retains **100%** of donors across all four atlases and evaluates **100%** of EB batch-sensitivity
-rows (`12/12` OneK1K, `12/12` Perez SLE, `24/24` Indonesia, `8/8` Stephenson 42 subtypes).
+| Cohort | Filtered Cells | Donors (Samples) | Annotation Tiers (Coarse $\to$ Fine) | Curated Stream Time (RAM) | Full-Suite Peak RAM (vs v0.9.0) | Fine Subtypes Retained (Cells Excluded) | Max Tier Variance Difference / Lineage Closure Error |
+|---|---:|---:|---|---:|---:|---:|---:|
+| **Stephenson COVID-19** ({cite:p}`Stephenson2021`) | 57,146 (`52,370` baseline) | 113 (+10 paired) | `6` $\to$ `42` (`3` sites) | `8.4 s` (`0.51 GiB`) | **`0.86 GiB`** (`3.8 GiB`) | **31–32 nodes** with residual myeloid pool (`0.0%`) | `2.78e-17` / `3.89e-16` |
+| **OneK1K Aging** ({cite:p}`Yazar2022`) | 1,246,749 | 981 (981) | `6` $\to$ `28` (`75` pools) | `271.4 s` (`2.72 GiB`) | **`8.93 GiB`** (`54.1 GiB`; **`6.1×`** less) | **28 / 28** (`0.0%`) | `1.39e-17` / `0.0` |
+| **Perez SLE** ({cite:p}`Perez2022`) | 1,251,319 | 261 (274; 11 longitudinal) | `10` $\to$ `22` (`4` cohorts) | `273.9 s` (`1.52 GiB`) | **`4.07 GiB`** (`31.2 GiB`; **`7.6×`** less) | **22 / 22** (`0.0%`) | `3.47e-18` / `1.11e-16` |
+| **Indonesia PBMC** ({cite:p}`Fachrul2026`) | 432,659 | 199 (206; 7 paired) | `6` $\to$ `12` (`27` batches) | `189.8 s` (`1.99 GiB`) | **`3.46 GiB`** (`50.0 GiB`; **`14.4×`** less) | **12 / 12** (`0.0%`) | `2.73e-17` / `3.33e-16` |
+| **Tabula Muris Senis Spleen** ({cite:p}`TabulaMurisSenis2020`) | Mouse spleen | 13 mice | `2` tiers | — | **`0.86 GiB`** (shared) | **All leaves** (`0.0%`) | `0.0` / `0.0` |
 
-## 2. Five recurring biological & statistical patterns
+Single-pass streaming cuts curated-analysis peak memory by **`19.8×–25.2×`** across the three
+large human PBMC atlases (`1.52–2.72 GiB` versus `31.2–54.1 GiB` in v0.9.0; **`6.1×–14.4×`**
+full-suite peak RAM reduction). Whereas complete-case filtering discards `91.7%` of donors on
+fine annotations and v0.9.0's flat regressions dropped `9/42` sparse subtypes (`0.75%` of
+cells) on Stephenson COVID-19, pooling low-support subtypes into a residual lineage category
+retains **100% of donors (`1,554/1,554`) and 100% of cells** across every contrast while
+keeping total inter-donor expression variance identical across coarse and fine annotations
+($\le 2.78 \times 10^{-17}$).
 
-### 2.1 Annotation granularity transfers apparent activity into composition
+## 2. Dataset-by-Dataset Analysis: What `braidlet` Adds Beyond Standard DE & DA
 
-| Cohort & Contrast | Feature | Coarse Comp Share | Fine Comp Share | Shift | Mechanism |
-|---|---|---:|---:|---:|---|
-| **OneK1K Aging** (`6` vs `28`, `n=981`, OOF) | `Cytotoxic_Senescent` | `38.4%` | **`87.8%`** | `+49.4 pp` | `CD8 TEM` / `NK` / `CD4 CTL` replace `CD8 Naive`; intrinsic slope drops `4.6×` (`+0.0208 → +0.0045/dec`, `FDR=0.003`) |
-| **OneK1K Aging** (`6` vs `28`, `n=981`, OOF) | `P1` (OOF cross-fit) | `44.1%` (`act FDR=0.0030`) | **`98.1%` (`act FDR=0.745` NULL)** | `+54.0 pp` | Coarse intrinsic aging signal vanishes at 28 subtypes |
-| **OneK1K Aging** (`6` vs `28`, `n=981`) | `Naive_T` | `27.6%` | **`76.9%`** | `+49.3 pp` | Per-cell `Naive_T` inside `CD8 Naive` stays flat (`r=-0.04, p=0.24`) |
-| **OneK1K Aging** (`6` vs `28`, `n=981`) | `ISG_IFN` | `46.7%` (`act FDR=0.0165`) | **`79.1%` (`act FDR=0.354` NULL)** | `+32.5 pp` | Coarse intrinsic aging becomes non-significant at 28 subtypes |
-| **Perez SLE** (`10` vs `22`, matched `ct_cov267`, `n=256`) | `CytoT_GZMH` | **`2.4%`** (`direct_ref FDR=0.0015`) | **`72.8%`** (`direct_ref FDR=0.041`) | **`+70.4 pp`** | Identical `bulk_shift=+0.0276`; `CytoT_GZMH+` expansion replaces `T8_naive` inside `T8` |
-| **Indonesia Highland** (`6` vs `12`, `n=87`, `8/12` adj.) | `Cytotoxic` | `38.5%` | **`62.2%`** | `+23.7 pp` | `CD8+ T` vs `Naïve CD8+ T` turnover (`direct_ref=+0.0509, FDR=0.003`) |
+### 2.1 COVID-19 PBMC cohort (Stephenson et al.; 52,370 baseline cells from 113 donors, plus 10 paired convalescent visits; 6 lineages and 42 subtypes)
 
-### 2.2 Simpson's cancellation masks real effects in bulk totals
+- **Resolving disagreements between bulk and cell-type-specific DE:** In head-to-head
+  comparisons against `PyDESeq2` (`5,522` common genes), genes significant only in bulk
+  (`n = 14`, zero lineage DE hits) were predominantly compositional (median compositional
+  share `50.6%`, including B-cell markers `EAF2` at `88.2%`, `COBLL1` at `86.5%`, `PLPP5` at
+  `83.8%`, `P2RX5` at `77.5%`, `STAP1` at `77.5%`, and `BLNK` at `76.5%`), whereas genes
+  concordant in bulk and lineage DE (`n = 20`) were almost purely cell-intrinsic (median
+  compositional share `2.7%`, including interferon genes `IFI44L` at `0.15%`, `MX1` at `0.63%`,
+  and `IFIT3` at `1.07%`). Among lineage DE genes missed in bulk (`n = 20`), `65.0%` had
+  opposing compositional and expression signs, and `5/20` reached cell-intrinsic `FDR < 0.05`
+  (`CD82`, `KLF9`, `SRGN`, `LGALS9`, and `NKG7`).
+- **Separating subtype replacement from within-subtype activation:** Standard coarse-lineage
+  DE sees nearly identical cytotoxic increases in `CD8+` T cells (`+0.2155`) and natural killer
+  (NK) cells (`+0.1991`). Hierarchical lineage decomposition across `6` lineages and `42`
+  subtypes (retaining sparse myeloid subsets via a residual myeloid category with `0%` cell
+  loss) showed that **`90.8%`** of the `CD8+` T-cell cytotoxic increase came from **subtype
+  replacement** (naive-to-effector turnover), whereas **`95.6%`** of the NK-cell cytotoxic
+  increase came from **transcriptional upregulation within fixed NK subtypes**. For myeloid
+  alarmin expression (`+0.6798`), `65.7%` was within-subtype transcriptional activation and
+  `34.3%` was subtype turnover.
+- **Uncovering masked severity trends, longitudinal recovery, and donor coupling:** Across
+  clinical severity (`Healthy = 0` to `Critical = 5`), donor-average cytotoxic scores appeared
+  flat (`model total = -0.0033` per step, `FDR = 0.848`), masking a significant cell-intrinsic
+  cytotoxic increase (`+0.0089` per step, `FDR = 0.020`) alongside a non-significant negative
+  compositional slope (`-0.0121` per step, `FDR = 0.737`). In the `10` paired acute-to-convalescent
+  patients (day 0 to day 28, repeated-measures mixed model with Webb-6 bootstrap), curated
+  cytotoxic recovery was primarily compositional (`+0.239`, `FDR = 0.050`) while naive T-cell
+  expression declined intrinsically (`-0.072`, `FDR = 0.030`); unsupervised programme `P1`
+  separated steep intrinsic convalescent shutdown (`-3.498`, `FDR = 0.015`) from opposing
+  compositional recovery (`+0.808`, `FDR = 0.009`), while `P3` rebounded concordantly on both
+  axes (`total = +3.227`, `FDR = 0.012`). Within COVID-19 patients, donors with more responsive
+  immune cells also expressed higher per-cell Type I interferon scores (`P4`: `IFITM1`, `IFI6`,
+  `ISG15`, `IFI27`; split-half reproducibility `0.973`), with positive donor-level
+  abundance–expression coupling accounting for **`16.9%`** of variance at `6` lineages
+  ($p = 0.020$) and **`18.3%`** at `42` subtypes ($p = 0.040$), versus no significant coupling
+  in healthy controls ($p = 0.960$ and $0.695$).
+- **Auditing cell-type boundary uncertainty without biasing estimates:** Auditing `275`
+  directed sibling edges on the nearest-neighbor graph flagged `11` overlapping boundaries and
+  classified the `25` parent-by-signature decompositions as `10` `clean`, `5` `caution_bleed`,
+  and `10` `artifact_risk`—confirming NK and unconventional T-cell results as `clean`, flagging
+  `CD8+` T-cell cytotoxic turnover as `caution_bleed`, and marking myeloid (`4/5` signatures)
+  and B-lineage (`5/5`) boundaries as `artifact_risk` without perturbing point estimates.
 
-| Cohort & Contrast | Feature | Bulk `total` (FDR) | `direct_ref` / Activity (FDR) | `indirect_ref` / Comp (FDR) | Bulk Closure (`bulk_shift` / `pairing_cov_shift`) |
-|---|---|---:|---:|---:|---:|
-| **Indonesia: Papuan Highland vs Lowland** (`n=87`, `8/12` est.) | `Myeloid_Alarmin` | `+0.0169` (`0.437`, NULL) | **`+0.0234` (`0.008`)** | `-0.0054` (`0.738`) | `+0.0109` / `-0.0060` (no-malaria `direct_ref=+0.0233, FDR=0.006`) |
-| **Perez SLE: Flare vs Managed** (`n=158` donors, `22/22`) | `Myeloid_Alarmin` | `-0.0298` (`0.679`, NULL) | **`+0.1060` (`0.004`)** | `-0.1298` (`0.195`) | `-0.0194` / `+0.0104` (retained at coarse-10 `n=165`) |
-| **Perez SLE: Asian vs European SLE** (`n=158` donors) | `ISG_IFN` | `+0.0589` (`0.072`, NULL) | **`+0.0589` (`0.024`)** | `-0.00004` (`0.989`) | `comp_share=-0.04%` (intrinsic IFN elevation) |
-| **OneK1K: Male vs Female** (`n=981`, `21/28` est., OOF) | `P3` (HLA-II) | `-0.0280` (`0.660`, NULL) | `+0.0148` (`0.938`) | **`-0.0445` (`0.014`)** | `-0.0207` / `+0.0074` |
-| **OneK1K: Continuous Aging** (`n=981`, `28` subtypes, OOF) | `P3` (HLA-II) | `+0.0133/dec` (`0.442`, NULL) | `-0.0066/dec` (`0.745`) | **`+0.0199/dec` (`0.0020`)** | Opposing compositional rise and intrinsic drop |
+### 2.2 Population aging PBMC cohort (OneK1K; 1.25 million cells from 981 donors across 75 sequencing pools; 6 lineages and 28 subtypes)
 
-### 2.3 Donor pairing ($\Delta$), batch sensitivity & descriptive interaction shifts
+- **Quantifying sequencing-pool variance and annotation-resolution effects:** Random-effects
+  batch adjustment across the `75` sequencing pools removed **`8.7%–71.2%`** of inter-donor
+  variance across the six curated signatures (`B_Naive` `8.7%`, `Cytotoxic_Senescent` `16.9%`,
+  `Naive_T` `19.1%`, `ISG_IFN` `19.4%`, `Plasmablast` `52.6%`, and `Myeloid_Inflammaging`
+  `71.2%`). Keeping total inter-donor variance identical between `6` coarse and `28` fine
+  labels (difference `1.39e-17`) quantified how fine subtyping shifts variance from apparent
+  expression into cell-type composition (`Naive_T` compositional share increased from `40.8%`
+  to `73.7%`, `Cytotoxic_Senescent` from `51.1%` to `80.7%`, and `Myeloid_Inflammaging` from
+  `53.2%` to `73.6%`).
+- **Separating compositional aging from cell-intrinsic aging and subtype replacement:** Across
+  continuous aging (`sex`-adjusted contrasts retaining `28/28` subtypes), interferon elevation
+  (`+0.00346` per decade, `FDR = 0.003`) was **`89.4%`** compositional (`+0.00309`,
+  `FDR = 0.0024`) with no significant cell-intrinsic trend (`+0.00037`, `FDR = 0.588`). Between
+  males and females, donor-average interferon expression appeared null (`+0.00214`,
+  `FDR = 0.262`), concealing a significant compositional shift (`+0.00590`, `FDR = 0.0030`).
+  Hierarchical lineage decomposition of continuous aging (closure error `0.0`) showed that
+  `CD8+` T-cell naive loss (`84.8%`) and `CD8+` / `CD4+` T-cell cytotoxic-senescent gains
+  (`78.9%` and `78.7%`) were predominantly subtype replacement, whereas NK-cell
+  cytotoxic-senescent aging was **`69.9%`** within-subtype transcriptional activation.
+- **Auditing reference-mapping confidence across 1.25 million cells & filtering technical programmes:**
+  Streaming Azimuth mapping confidence scores across all `1,246,749` cells flagged
+  **`27/28` subtypes** for significant between-pool confidence drift (`cDC1` $R^2 = 0.759$,
+  $p = 5.8 \times 10^{-17}$; `CD4 Naive` $R^2 = 0.702$, $p = 1.6 \times 10^{-195}$) and
+  **`12/28` subtypes** for age-associated confidence shifts at `FDR < 0.05` (`9` declining, led
+  by `CD4 Naive` `-0.0067` per decade, `FDR = 2.6e-31`, and `CD8 Naive` `-0.0141` per decade,
+  `FDR = 1.5e-22`; `3` increasing: `CD4 CTL`, `Treg`, and `cDC1`; `0/28` exceeding the `0.05`
+  drop-flag threshold). Unsupervised discovery automatically flagged immediate-early stress
+  `P2` (`DUSP1`, `FOS`, `CD69`; `40.7%` immediate-early mass) and depth-correlated `P4–P6`
+  ($|r| = 0.50–0.63$) as technical factors while passing reproducible cytotoxic `P1`
+  (`reproducibility = 0.998`) and `P3` (`0.994`).
 
-- **Perez SLE (`batch_flag=False`)**: Unsupervised `P2` (ISG, `repro=0.989`,
-  `crossfit_min_cosine=0.988`, `eb_delta_attenuation=0.962`) displays positive pairing in SLE
-  (`delta_share=+18.7%`, `delta_perm_p=0.002`, cohort-blocked `p=0.002`, `batch_flag=False`) vs
-  NULL in healthy controls (`+9.5%, p=0.306`), alongside a positive descriptive interaction
-  shift (`interaction_shift=+0.332, +6.3%, FDR=0.006` all-274; `+0.454, +11.5%, FDR=0.004` on
-  `ct_cov267`).
-- **OneK1K (`n=981`, `75` pools, OOF)**: `P1` (`repro=0.937`, `crossfit_min_cosine=0.929`)
-  shows positive pairing (`+19.1%` female / `+21.4%` male, `delta_perm_p=0.002`, though EB
-  `batch_sensitivity` flags pool magnitude sensitivity `batch_flag=True, sign_reversed=False`),
-  while `P3` (HLA-II) attenuates to null under strict out-of-fold scoring (`-12.2%, p=0.110`
-  female; `-3.0%, p=0.886` male).
-- **Indonesia (`27` batches, `24/24` `batch_flag=False`)**: Positive pairing concentrates in
-  Papuan highland (`ISG_IFN +21.7% p=0.006`, `Cytotoxic +21.5% p=0.027`,
-  `Plasmablast +15.5% p=0.040`) and lowland (`Antigen_Presentation +28.7% p=0.010`,
-  `Plasmablast +28.0% p=0.031`) communities.
+### 2.3 Systemic lupus erythematosus PBMC cohort (Perez et al.; 1.25 million cells from 261 donors / 274 samples across 4 cohorts; 10 lineages and 22 subtypes)
 
-### 2.4 Quadratic depth-adjusted co-variation & pooled batch jackknife
+- **Resolving opposing plasmablast shifts and isolating ancestry effects:** Comparing SLE
+  patients against healthy controls (`22/22` subtypes retained), donor-average plasmablast
+  scores were non-significant (`model total = +0.00207`, `FDR = 0.103`), concealing significant
+  cell-intrinsic upregulation (`+0.00353`, `FDR = 0.006`) offset by significant compositional
+  reduction (`-0.00146`, `FDR = 0.0072`). Within SLE patients, higher interferon expression in
+  Asian versus European-ancestry donors was purely cell-intrinsic (`+0.0585`, `FDR = 0.012`;
+  compositional contribution `-0.0009`, `FDR = 0.988`). By contrast, flare versus managed SLE
+  across all `165` SLE samples with `22/22` subtypes retained showed no statistically
+  significant differences across all six curated signatures (`Myeloid_Alarmin` expression
+  `+0.063`, `FDR = 0.872`; composition `-0.334`, `FDR = 0.910`).
+- **Separating `CD8+` T-cell subtype replacement from NK-cell activation:** Replicating the
+  COVID-19 pattern, the SLE-associated `CytoT_GZMH` increase inside `CD8+` T cells was
+  **`75.9%–78.9%`** subtype replacement, whereas inside NK cells it was **`98.1%–98.9%`**
+  within-subtype transcriptional activation.
+- **Detecting lupus-specific donor abundance–expression coupling:** An unsupervised Type I
+  interferon programme (`P1`: `IFITM3`, `IFI6`, `ISG15`, `IFI44L`; reproducibility `0.989`)
+  showed significant positive abundance–expression coupling in SLE patients (**`17.3%`** of
+  variance coarse, $p = 0.010$; **`18.9%`** fine, $p = 0.005$; longitudinal donor correlation
+  `0.389`), whereas healthy controls showed no significant coupling (`+8.4%`, $p = 0.405$
+  coarse; `+5.2%`, $p = 0.730$ fine). Depth-correlated `P4` ($r = 0.504$) was automatically
+  flagged as technical.
 
-| Atlas (`45–46` Immune Genes, `990–1,035` Pairs) | Compositional Share of Strong Bulk Edges (`|r_obs|>=0.45`) | Key Differential Co-Variation Finding |
-|---|---:|---|
-| **OneK1K (`n=981`, `75` pools)** | **`86.6%`** (`181/209`) | Only `12.9%` (`27/209`) are intrinsic `r_A`-dominated. Quadratic depth adjustment + in-fold jackknife yields **`0`** aging rewiring hits at BH `FDR < 0.05` (eliminating all 17 pre-refactor false positives). |
-| **Perez SLE (`n=261`, pooled cohorts)** | **`57.5%`** SLE (`138/240`) / **`72.8%`** Normal (`134/184`) | **`27/28` (`96.4%`) of all `diff_r_Delta (FDR<0.05)` edges are `ISG ↔ T4_naive`** (`54/66` pairs `r_Delta_fdr<0.05` in SLE, mean `r_Delta=-0.180`, `IFI44L–LEF1` `diff_r_Delta=-0.412, FDR=0.013`) while `r_A` stays positive (`+0.118`); quadratic depth leaves **`1`** `diff_r_A` hit (`FOS–TNFAIP3`, `+0.452, FDR=0.0031`). |
-| **Indonesia (`n=199`, `27` batches)** | **`40%–56%`** unpooled (`48%–62%` pooled) | **Bali Rural vs Urban (`0/12` adjusted DA)**: unpooled `batch_mode="block"` flags `71` `diff_r_A` pairs, whereas within-batch `batch_mode="pool"` (`min_donors=2`, leave-batch-out median SE `0.054`) preserves effect concordance (`r=0.830`) and leaves **`1`** pair at `FDR < 0.05` (`CD3D–JUNB`, `+0.489, FDR=0.0064`). |
+### 2.4 Indonesian PBMC diversity cohort (Fachrul et al.; 432,659 cells from 199 donors / 206 samples across 27 batches; 6 lineages and 12 subtypes)
 
-### 2.5 Automatic technical QC & fold-screened cross-fit alignment
+- **Uncovering two opposing shifts masked in donor averages:** Retaining all `12/12` cell types
+  across all four contrasts, comparing Papuan versus Balinese donors exposed an exact opposing
+  cancellation in plasmablasts (`model total = +0.00005`, `FDR = 0.966` null versus
+  compositional increase `+0.00808`, `FDR = 0.004`, and intrinsic expression decrease
+  `-0.00803`, `FDR = 0.004`). Comparing Papuan highland versus lowland communities (`n = 87`),
+  donor-average myeloid alarmin expression was non-significant (`+0.0104`, `FDR = 0.655`),
+  masking a significant cell-intrinsic highland elevation (`+0.0236`, `FDR = 0.008`) that
+  replicated after excluding malaria-positive donors (`+0.0230`, `FDR = 0.008`).
+- **Quantifying batch inflation, subtype turnover, and donor coupling:** Random-effects batch
+  adjustment across the `27` technical batches reduced median inter-donor variance by `29.2%`
+  (median adjusted-to-unadjusted variance ratio `0.708`). Hierarchical lineage decomposition
+  split the highland `CD8+` T-cell cytotoxic increase (`+0.3163`) into **`54.4%`** subtype
+  replacement (`56.4%` excluding malaria) and `45.6%` within-subtype activation, and
+  within-community variance partitioning identified positive abundance–expression coupling in
+  Papuan highland donors (`ISG_IFN` `+17.7%`, $p = 0.010$; `Cytotoxic` `+26.0%`, $p = 0.045$).
 
-Unsupervised discovery automatically flagged immediate-early stress (`FOS/DUSP1/JUNB/NFKBIA`)
-as `technical_flag=True` across **Stephenson (`P5`, `38.6%` IEG)**, **Perez SLE (`P3`, `34.1%`
-IEG)**, and **OneK1K (`P2`, `35.2%` IEG)**, while fold-screened `reproducibility()` and
-`crossfit_min_cosine` cleanly flagged unstable factors (**OneK1K `P4`**: `0.207`/`0.030`;
-**Perez SLE `P4`**: `0.901`/`0.783 < 0.8`).
+### 2.5 Mouse spleen aging atlas (Tabula Muris Senis; 13 mice; 2 annotation tiers)
+
+- **Small-cohort retention and cross-species generalization:** Streamed directly from disk with
+  automatic mouse technical-gene filtering (`species = "auto"`), `braidlet` completed its
+  unsupervised (`3`-programme) variance and age-contrast suite in `41.15 s`, retained all
+  `13/13` mice with zero variance discrepancy across annotation levels (`0.0`) and `0%`
+  excluded cells, and showed that inter-mouse variance in all three programmes was almost
+  entirely cell-intrinsic (`<= 0.03%` compositional share), with non-significant age-group
+  contrasts at this sample size (`FDR >= 0.31`).
+
+## 3. Cross-Cohort Summary of Hierarchical Lineage Decomposition
+
+Across all four human PBMC cohorts (maximum additive closure residual $\le 3.89 \times 10^{-16}$),
+hierarchical lineage decomposition consistently separated `CD8+` T-cell subtype replacement
+from NK-cell within-subtype transcriptional activation:
+
+| Cohort & Contrast | Broad Lineage | Gene Signature | Broad Lineage Shift | Within-Subtype Expression Change | Subtype Replacement (Turnover) | Subtype Replacement Share |
+|---|---|---|---:|---:|---:|---:|
+| **Stephenson COVID-19 vs Healthy** | `CD8+` T cells (`4` subtypes) | `Cytotoxic` | `+0.2155` | `+0.0199` | **`+0.1956`** | **`90.8%`** |
+| **Stephenson COVID-19 vs Healthy** | NK cells (`5` subtypes) | `Cytotoxic` | `+0.1991` | **`+0.1905`** | `+0.0087` | **`4.4%`** (`95.6%` intrinsic) |
+| **Stephenson COVID-19 vs Healthy** | Myeloid (`9` nodes, residual pool) | `Myeloid_Alarmin` | `+0.6798` | **`+0.4469`** | `+0.2329` | `34.3%` (`65.7%` intrinsic) |
+| **Perez SLE vs Healthy (`all274` / `ctcov267`)** | `CD8+` T cells (`5` subtypes) | `CytoT_GZMH` | `+0.0667` / `+0.0656` | `+0.0161` / `+0.0139` | **`+0.0506` / `+0.0518`** | **`75.9%` / `78.9%`** |
+| **Perez SLE vs Healthy (`all274` / `ctcov267`)** | NK cells (`3` subtypes) | `CytoT_GZMH` | `+0.0885` / `+0.0896` | **`+0.0868` / `+0.0886`** | `+0.0017` / `+0.0010` | **`1.9%` / `1.1%`** (`98.1–98.9%` intrinsic) |
+| **OneK1K Aging (per decade)** | `CD8+` T cells (`4` subtypes) | `Naive_T` | `-0.0226` | `-0.0034` | **`-0.0191`** | **`84.8%`** |
+| **OneK1K Aging (per decade)** | `CD8+` / `CD4+` T cells | `Cytotoxic_Senescent` | `+0.0904` / `+0.0079` | `+0.0191` / `+0.0017` | **`+0.0714` / `+0.0062`** | **`78.9%` / `78.7%`** |
+| **OneK1K Aging (per decade)** | NK cells (`3` subtypes) | `Cytotoxic_Senescent` | `+0.0143` | **`+0.0100`** | `+0.0043` | **`30.1%`** (`69.9%` intrinsic) |
+| **Indonesia Highland vs Lowland** | `CD8+` T cells (`2` subtypes) | `Cytotoxic` | `+0.3163` | `+0.1443` | **`+0.1720`** | **`54.4%`** (`56.4%` malaria-neg) |

@@ -2,7 +2,7 @@
 """Head-to-head competitor benchmarks for braidlet against MOFA2, PyDESeq2, and pertpy Milo.
 
 Purpose:
-  Evaluate braidlet v0.9.0 head-to-head against real offline Python single-cell
+  Evaluate braidlet v1.0.0 (Tree-BHDM) head-to-head against real offline Python single-cell
   competitors (mofapy2 multi-view pseudobulk / MOFAcellulaR paradigm, bulk and
   per-lineage PyDESeq2 NB-GLM DE, and pertpy pt.tl.Milo kNN-graph DA) across:
     1. Multi-donor factor recovery and sparse-subtype scaling (simulated NB +
@@ -55,8 +55,7 @@ from scipy import stats as sps
 from scipy.optimize import linear_sum_assignment
 
 import braidlet as bl
-from braidlet._contrast import contrast_tables
-from braidlet._core import aggregate_donor_moments, bh_fdr
+from braidlet._core import bh_fdr
 
 warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -324,30 +323,31 @@ def run_track1_factor_recovery(steph_path: Path) -> pd.DataFrame:
             )
             d_order = [f"D{d:02d}" for d in range(D)]
 
-            # 1. braidlet
+            # 1. braidlet v1.0.0 (Tree-BHDM)
             t0 = time.perf_counter()
-            res_bl = bl.analyse(
+            m_bl = bl.fit(
                 adata_sim,
                 donor_key="donor",
                 identity_key="identity",
-                n_programmes=R,
-                n_genes=G,
-                rare_identity_strategy="shrink",
-                n_permutations=0,
+                programmes=R,
+                n_genes_screen=G,
+                size_factors="library",
                 seed=rep,
             )
+            m_bl.variance(n_permutations=0, max_exact_loo=0, n_delete_d_folds=0, seed=rep)
             bl_t.append(time.perf_counter() - t0)
-            bl_ret.append(res_bl.diagnostics["retained"] / D)
+            bl_ret.append(m_bl.n_donors / D)
 
             # Extract donor activity component scores & gene loadings
+            dc_bl = m_bl.donors()
             piv_act = (
-                res_bl.donors.pivot(index="donor", columns="programme", values="act_term")
+                dc_bl.pivot(index="donor_id", columns="feature", values="activity_coord")
                 .reindex(d_order)
                 .to_numpy(dtype=float)
             )
             bl_z.append(_hungarian_abs_corr(Z_true, piv_act))
-            # Map braidlet loadings back to full G order (loadings may be R x G or G x R)
-            prog_obj = res_bl.programmes
+            prog_obj = m_bl.programmes
+            assert prog_obj is not None
             ld = prog_obj.loadings
             ld_gr = ld if ld.shape[0] == len(prog_obj.genes) else ld.T
             v_est = np.zeros((G, ld_gr.shape[1]), dtype=float)
@@ -389,7 +389,7 @@ def run_track1_factor_recovery(steph_path: Path) -> pd.DataFrame:
         rows.append(
             {
                 "dataset": regime_name,
-                "method": "braidlet (EB shrink)",
+                "method": "braidlet v1.0 (Tree-BHDM)",
                 "n_donors": D,
                 "n_identities": K,
                 "sparse_lt2_frac": float(np.mean(sparse_fs)),
@@ -463,24 +463,24 @@ def run_track1_factor_recovery(steph_path: Path) -> pd.DataFrame:
         id_st = adata_st.obs[id_col].astype(str).to_numpy()
         n_id = len(np.unique(id_st))
 
-        # Unsupervised braidlet (no Status label, EB shrink, 6 programmes; matches MOFA2)
+        # Unsupervised braidlet v1.0 (no Status label, Tree-BHDM, 6 programmes; matches MOFA2)
         t0 = time.perf_counter()
-        res_bl = bl.analyse(
+        id_spec = ["pbmc_lineage", "author_cell_type"] if id_col == "author_cell_type" else id_col
+        m_bl = bl.fit(
             adata_st,
             donor_key="patient_id",
-            identity_key=id_col,
-            covariate_keys=["Site", "sex"],
+            identity_key=id_spec,
             gene_symbol_col="gene_name",
-            n_programmes=6,
-            n_genes=3000,
-            rare_identity_strategy="shrink",
-            contrast=False,
-            n_permutations=0,
+            programmes=6,
+            n_genes_screen=3000,
+            size_factors="library",
             seed=SEED,
         )
+        m_bl.variance(n_permutations=0, max_exact_loo=0, n_delete_d_folds=0, seed=SEED)
         t_bl = time.perf_counter() - t0
         bl_act = (
-            res_bl.donors.pivot(index="donor", columns="programme", values="act_term")
+            m_bl.donors()
+            .pivot(index="donor_id", columns="feature", values="activity_coord")
             .reindex(d_all)
             .to_numpy(dtype=float)
         )
@@ -508,11 +508,11 @@ def run_track1_factor_recovery(steph_path: Path) -> pd.DataFrame:
         rows.append(
             {
                 "dataset": res_label,
-                "method": "braidlet (EB shrink)",
+                "method": "braidlet v1.0 (Tree-BHDM)",
                 "n_donors": len(d_all),
                 "n_identities": n_id,
                 "sparse_lt2_frac": sp_st,
-                "donor_retention": res_bl.diagnostics["retained"] / len(d_all),
+                "donor_retention": m_bl.n_donors / len(d_all),
                 "donor_factor_r": float("nan"),
                 "gene_loading_cos_consensus": float("nan"),
                 "gene_loading_cos_best_view": float("nan"),
@@ -693,26 +693,21 @@ def run_track2_cancellation() -> pd.DataFrame:
         # Score all 240 genes normalized log1p-CP10k for exact gene-level comparison with PyDESeq2
         lib_c = np.maximum(np.asarray(X_csr.sum(axis=1)).ravel(), 1.0)
         x_norm = np.log1p(X_csr.toarray() * (1e4 / lib_c[:, None]))
-        d_lev, k_lev, n_mat, m_mat, mv_mat = aggregate_donor_moments(x_norm, don_arr, id_arr)
-        grp_s = pd.Series(["case" if d >= half else "ctrl" for d in range(D)], index=d_order)
-        c_res = contrast_tables(
-            d_lev,
-            k_lev,
-            n_mat,
-            m_mat,
-            grp_s,
-            m_var=mv_mat,
-            reference="ctrl",
-            names=gene_names.tolist(),
-            n_permutations=199,
-            seed=rep,
+        st_g = bl.tl.stream_from_scores(
+            x_norm,
+            adata_bl.obs,
+            "donor",
+            "cell_type",
+            feature_names=gene_names.tolist(),
+            meta_cols=("condition",),
+            size_factors=lib_c / float(np.median(lib_c)),
+            normalized=False,
+        )
+        c_res = bl.Braidlet(st_g, donor_key="donor", identity_key="cell_type").contrast(
+            "condition", ref="ctrl", n_permutations=199, seed=rep
         )
         t_bl = time.perf_counter() - t0
-        sp = (
-            c_res.split[c_res.split["resolution"] == "identity"]
-            .set_index("programme")
-            .loc[gene_names]
-        )
+        sp = c_res.donor_split.set_index("feature").loc[gene_names]
         bl_act_sig = bh_fdr(sp["activity_p"].to_numpy()) < ALPHA
         bl_comp_sig = bh_fdr(sp["composition_p"].to_numpy()) < ALPHA
         bl_cancel_det = (
@@ -723,18 +718,16 @@ def run_track2_cancellation() -> pd.DataFrame:
         )
         bl_tot_sig = bh_fdr(sp["total_p"].to_numpy()) < ALPHA
 
-        # Also check signature-level analysis (exact bl.analyse user workflow)
-        res_sig = bl.analyse(
+        # Also check signature-level analysis (exact bl.fit user workflow)
+        m_sig = bl.fit(
             adata_bl,
             donor_key="donor",
             identity_key="cell_type",
-            stratum_key="condition",
             gene_sets=gs_dict,
-            contrast="ctrl",
-            n_permutations=199,
-            seed=rep,
+            size_factors="library",
         )
-        sp_sig = res_sig.contrast.split.set_index("programme")
+        sp_sig = m_sig.contrast("condition", ref="ctrl", n_permutations=199, seed=rep).donor_split
+        sp_sig = sp_sig.set_index("feature")
         sig_cancel_ok = float(
             sp_sig.loc["Cancelled_Sig", "composition_p"] < ALPHA
             and sp_sig.loc["Cancelled_Sig", "activity_p"] < ALPHA
@@ -941,35 +934,38 @@ def run_track3_stephenson_bridge(steph_path: Path) -> tuple[pd.DataFrame, pd.Dat
     milo_var = mdata["milo"].var.copy()
     milo_var["nhood_annotation"] = milo_var["nhood_annotation"].astype(str)
 
-    # 3D. braidlet unsupervised + curated analysis + direct bridge with real PyDESeq2
-    print("  [3D] braidlet unsupervised + curated + PyDESeq2/Milo bridge...")
+    # 3D. braidlet v1.0 unsupervised + contrast + direct bridge with real PyDESeq2 & Milo
+    print("  [3D] braidlet v1.0 unsupervised + contrast + PyDESeq2/Milo bridge...")
     t0 = time.perf_counter()
-    res_bl = bl.analyse(
+    m_bl = bl.fit(
         adata,
         donor_key="patient_id",
         identity_key="pbmc_lineage",
-        stratum_key="Status",
         batch_key="Site",
-        covariate_keys=["Site", "sex"],
         gene_symbol_col="gene_name",
-        n_programmes=6,
-        n_genes=3000,
-        rare_identity_strategy="shrink",
-        contrast="Healthy",
-        baselines=True,
-        n_permutations=299,
+        programmes=6,
+        n_genes_screen=3000,
+        size_factors="library",
         seed=SEED,
+    )
+    m_bl.variance(
+        batch_mode="adjust", n_permutations=49, max_exact_loo=0, n_delete_d_folds=0, seed=SEED
+    )
+    con_bl = m_bl.contrast(
+        "Status", ref="Healthy", covariates=("Site", "sex"), n_permutations=299, seed=SEED
     )
     t_bl = time.perf_counter() - t0
 
-    # Feed REAL PyDESeq2 DE table directly into braidlet InterpretationBridge
-    bridge_pydeseq2 = bl.tl.bridge_interpretation(
-        res_bl, de=lin_de[["identity", "gene", "log2fc", "fdr"]], da=res_bl.da
+    # Feed REAL PyDESeq2 DE & pertpy Milo tables directly into braidlet v1.0 bridge()
+    bridge_pydeseq2 = m_bl.bridge(
+        de=lin_de[["identity", "gene", "log2fc", "fdr"]],
+        milo=milo_var,
     )
 
-    # Lineage-level comparison table: Milo vs braidlet CLR DA vs PyDESeq2 DE counts
+    # Lineage-level comparison table: Milo vs braidlet TLN CLR DA vs PyDESeq2 DE counts
     lin_rows = []
-    da_idx = res_bl.da.set_index("identity")
+    first_feat = m_bl.feature_names[0]
+    da_idx = con_bl.celltypes[con_bl.celltypes["feature"] == first_feat].set_index("node")
     for k_name in k_levels:
         m_sub = milo_var[
             (milo_var["nhood_annotation"] == k_name) & (milo_var["nhood_annotation_frac"] >= 0.6)
@@ -987,7 +983,7 @@ def run_track3_stephenson_bridge(steph_path: Path) -> tuple[pd.DataFrame, pd.Dat
                 "milo_median_logFC": float(m_sub["logFC"].median()) if len(m_sub) else np.nan,
                 "braidlet_clr_shift": float(dr["clr_shift"]),
                 "braidlet_clr_fdr": float(dr["clr_fdr"]),
-                "braidlet_prop_diff": float(dr["prop_diff"]),
+                "braidlet_prop_diff": float(dr["prop_shift"]),
                 "pydeseq2_n_tested": int(len(d_sub)),
                 "pydeseq2_n_de_lfc05": int(d_sig.sum()),
             }
@@ -1035,7 +1031,7 @@ def run_track3_stephenson_bridge(steph_path: Path) -> tuple[pd.DataFrame, pd.Dat
         "bulk_padj"
     )
 
-    # Run braidlet contrast on top 20 genes per category for composition vs activity shares
+    # Run braidlet v1.0 contrast on top 20 genes per category for composition vs activity shares
     sel_genes = (
         bulk_only.head(20).index.tolist()
         + bulk_masked.head(20).index.tolist()
@@ -1046,25 +1042,24 @@ def run_track3_stephenson_bridge(steph_path: Path) -> tuple[pd.DataFrame, pd.Dat
     sel_idx = np.array([g_lookup[g] for g in sel_genes], dtype=int)
     lib_c = np.maximum(np.asarray(X_csr.sum(axis=1)).ravel(), 1.0)
     x_sel = np.log1p(X_csr[:, sel_idx].toarray() * (1e4 / lib_c[:, None]))
-    d_lev, k_lev, n_mat, m_mat, mv_mat = aggregate_donor_moments(x_sel, don_arr, id_arr)
-    c_sel = contrast_tables(
-        d_lev,
-        k_lev,
-        n_mat,
-        m_mat,
-        meta_d["Status"],
-        m_var=mv_mat,
-        covariates=meta_d[["Site", "sex"]],
-        reference="Healthy",
-        names=sel_genes,
+    st_sel = bl.tl.stream_from_scores(
+        x_sel,
+        adata.obs,
+        "patient_id",
+        "pbmc_lineage",
+        feature_names=sel_genes,
+        meta_cols=("Status", "Site", "sex"),
+        size_factors=lib_c / float(np.median(lib_c)),
+        normalized=False,
+    )
+    c_sel = bl.Braidlet(st_sel, donor_key="patient_id", identity_key="pbmc_lineage").contrast(
+        "Status",
+        ref="Healthy",
+        covariates=("Site", "sex"),
         n_permutations=299,
         seed=SEED,
     )
-    sp_sel = (
-        c_sel.split[c_sel.split["resolution"] == "identity"]
-        .set_index("programme")
-        .reindex(sel_genes)
-    )
+    sp_sel = c_sel.donor_split.set_index("feature").reindex(sel_genes)
 
     cat_map = {}
     for g in bulk_only.head(20).index:
@@ -1117,7 +1112,7 @@ def run_track3_stephenson_bridge(steph_path: Path) -> tuple[pd.DataFrame, pd.Dat
         "milo_vs_braidlet_clr_r": float(r_milo_clr),
         "milo_vs_braidlet_clr_p": float(p_milo_clr),
         "bridge_pydeseq2_max_overlap": float(
-            bridge_pydeseq2.summary["max_identity_de_overlap"].max()
+            bridge_pydeseq2.summary["max_de_overlap_frac"].max()
         ),
         "bridge_pydeseq2_de_coverage_by_lineage": bridge_pydeseq2.identity_de_coverage.to_dict(
             orient="records"

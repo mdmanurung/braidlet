@@ -42,11 +42,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 import braidlet as bl  # noqa: E402
-from braidlet._contrast import _dl_weights, _ols  # noqa: E402
+from braidlet._audit import annotation_audit  # noqa: E402
 from braidlet._core import eb_dirichlet_props  # noqa: E402
+from braidlet._gls import _dl_weights, _ols  # noqa: E402
 from braidlet._model import (  # noqa: E402
     _fit_activity_em,
-    annotation_audit,
     decompose_full_posterior,
     fit_activity_tree,
     fit_stratum_variance,
@@ -58,7 +58,6 @@ from braidlet._stream import (  # noqa: E402
     compute_level1_variance,
     stream_from_scores,
 )
-from braidlet.stats import decompose  # noqa: E402
 
 # Parameters -------------------------------------------------------------------
 SEED = 202601
@@ -192,7 +191,8 @@ def run_s1_sparsity_closure(n_reps: int = 40, n_reps_h0: int = 60) -> tuple[pd.D
                         )
                     eta = np.clip(eta, -2.9, 2.9)
                     mu_oracle = np.interp(eta, eta_grid, mu_grid)
-                    t_row = decompose(pi, mu_oracle[:, :, None]).iloc[0]
+                    v_zero_o = np.zeros((d_n, k_n, k_n), dtype=np.float64)
+                    t_row = decompose_full_posterior(pi, v_zero_o, mu_oracle, v_zero_o)
 
                     counts = np.array([rng.multinomial(n_cells, pi[d]) for d in range(d_n)])
                     sparse_frac.append(float(np.mean(counts < 2)))
@@ -266,8 +266,8 @@ def run_s1_sparsity_closure(n_reps: int = 40, n_reps_h0: int = 60) -> tuple[pd.D
                         v1_d_rat.append(est["delta"] / td if abs(td) > 1e-6 else np.nan)
                         v1_dde_rat.append(est["delta_deatt"] / td if abs(td) > 1e-6 else np.nan)
 
-                    # Direct v0.9.0 ablation at Extreme_60pct & Low_1pct:
-                    if sp_label in ("Low_1pct", "Extreme_60pct"):
+                    # Optional historical v0.9.0 ablation when legacy API is present:
+                    if sp_label in ("Low_1pct", "Extreme_60pct") and hasattr(bl, "estimate"):
                         res09 = bl.estimate(
                             cell_scores[:, None],
                             obs_df["donor"].to_numpy(),
@@ -454,22 +454,23 @@ def run_s2_sparse_contrasts(n_reps: int = 60) -> tuple[pd.DataFrame, dict]:
         mv_cdc1_p.append(p_mv)
         mv_cdc1_bias.append(float(b1_mv[0]))
 
-        # 3. v0.9.0 WLS baseline (min_cells=2, flat leaves)
-        s_meta = st.sample_obs
-        con09 = bl.contrast(
-            sc_vec[:, None],
-            obs_df["donor"].to_numpy(),
-            obs_df["L2"].to_numpy(),
-            s_meta["arm"],
-            covariates=s_meta[["batch"]],
-            reference="ctrl",
-            min_cells=2,
-            n_permutations=0,
-        )
-        v09_excl_mass.append(float(con09.diagnostics.get("excluded_fraction_mass", 0.0)))
-        r09_cdc1 = con09.shift.loc[con09.shift["identity"] == "cDC1"]
-        if not r09_cdc1.empty and np.isfinite(r09_cdc1["p"].iloc[0]):
-            v09_cdc1_p.append(float(r09_cdc1["p"].iloc[0]))
+        # 3. Optional historical v0.9.0 WLS baseline when legacy API is present
+        if hasattr(bl, "contrast"):
+            s_meta = st.sample_obs
+            con09 = bl.contrast(
+                sc_vec[:, None],
+                obs_df["donor"].to_numpy(),
+                obs_df["L2"].to_numpy(),
+                s_meta["arm"],
+                covariates=s_meta[["batch"]],
+                reference="ctrl",
+                min_cells=2,
+                n_permutations=0,
+            )
+            v09_excl_mass.append(float(con09.diagnostics.get("excluded_fraction_mass", 0.0)))
+            r09_cdc1 = con09.shift.loc[con09.shift["identity"] == "cDC1"]
+            if not r09_cdc1.empty and np.isfinite(r09_cdc1["p"].iloc[0]):
+                v09_cdc1_p.append(float(r09_cdc1["p"].iloc[0]))
 
     df = pd.DataFrame(
         [

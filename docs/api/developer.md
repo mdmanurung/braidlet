@@ -13,7 +13,7 @@ import braidlet as bl
 ## Streaming, ontologies & annotation audits
 
 Single-pass extract-and-detach streaming (`backed="r"` HDF5 ready), strict multi-tier ontology
-trees, and 16k-row chunked 4-mode annotation QC audits (`< 29 MiB` RSS delta at 1.25M cells).
+trees, and 16k-row chunked 4-mode annotation QC audits (`0.2 MiB` RSS delta at 1.25M cells).
 
 ```{eval-rst}
 .. autosummary::
