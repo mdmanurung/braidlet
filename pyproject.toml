@@ -44,10 +44,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/braidlet/braidlet"
-Repository = "https://github.com/braidlet/braidlet"
-Issues = "https://github.com/braidlet/braidlet/issues"
-Changelog = "https://github.com/braidlet/braidlet/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/mdmanurung/braidlet"
+Repository = "https://github.com/mdmanurung/braidlet"
+Issues = "https://github.com/mdmanurung/braidlet/issues"
+Changelog = "https://github.com/mdmanurung/braidlet/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.8,<4"]
