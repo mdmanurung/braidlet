@@ -434,7 +434,9 @@ def test_contrast_nuisance_pruning_rescues_empty_batch_and_rejects_confounded() 
     m[18:, 0, 0] += 1.0  # true Case shift in K0
     m[batches.to_numpy() == "B2", 2, 0] = np.nan
 
-    con = bl._contrast.contrast_tables(
+    from braidlet._contrast import contrast_tables
+
+    con = contrast_tables(
         donors,
         ["K0", "K1", "K2"],
         n,
@@ -457,7 +459,7 @@ def test_contrast_nuisance_pruning_rescues_empty_batch_and_rejects_confounded() 
         ):
             n_conf[i, 2] = 0.0
             m_conf[i, 2, 0] = np.nan
-    con_conf = bl._contrast.contrast_tables(
+    con_conf = contrast_tables(
         donors,
         ["K0", "K1", "K2"],
         n_conf,
@@ -489,7 +491,9 @@ def test_contrast_bulk_shift_matched_wls_zero_spurious_pairing_shift() -> None:
         m[i, :, 0] = shift + rng.normal(0.0, 0.1, size=3)
     m_var = np.full((d_n, 3, 1), 1.0) / n[:, :, None]
 
-    con = bl._contrast.contrast_tables(
+    from braidlet._contrast import contrast_tables
+
+    con = contrast_tables(
         donors,
         ["K0", "K1", "K2"],
         n,
