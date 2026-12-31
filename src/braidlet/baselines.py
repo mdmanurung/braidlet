@@ -159,7 +159,57 @@ def pseudobulk_de(
     _identities: np.ndarray | None = None,
     _cell_keep: np.ndarray | None = None,
 ) -> pd.DataFrame:
-    """Covariate-adjusted pseudobulk log2-CPM DE per cell identity (OLS or paired (1|donor) GLS)."""
+    """Covariate-adjusted pseudobulk log2-CPM DE per cell identity (OLS or paired (1|donor) GLS).
+
+    Aggregates raw integer UMI counts per ``(donor, identity)`` (streaming in chunks when
+    ``adata`` is ``backed="r"``) and fits either empirical-Bayes moderated OLS or a
+    paired random-intercept ``(1|donor)`` GLS model per identity.
+
+    Parameters
+    ----------
+    adata
+        Single-cell ``AnnData`` with raw UMI counts.
+    donor_key
+        Biological donor ID column in ``adata.obs``.
+    identity_key
+        Disjoint cell-identity column in ``adata.obs``.
+    group_key
+        Two-level condition column in ``adata.obs`` (alias for ``stratum_key``).
+    sample_key
+        Optional capture/visit ID column for repeated-measures cohorts.
+    stratum_key
+        Optional alias for ``group_key``.
+    covariates
+        Optional donor-level covariate DataFrame.
+    covariate_keys
+        Optional sample-constant covariate columns in ``adata.obs``.
+    gene_symbol_col
+        Optional ``adata.var`` column containing gene symbols.
+    contrast_groups
+        Optional ``(ref, alt)`` tuple when the group column has >2 levels.
+    layer
+        Optional count layer in ``adata.layers``.
+    use_raw
+        If ``True``, read counts from ``adata.raw``.
+    reference
+        Optional reference level name.
+    min_cells
+        Minimum cells per ``(donor, identity)`` (default ``2``).
+    min_donors
+        Minimum donors per identity required to fit DE (default ``5``).
+    min_counts
+        Minimum pseudobulk counts for gene expression filtering (default ``10``).
+    min_donors_expressed
+        Minimum donors meeting ``min_counts`` for a gene to be tested (default ``3``).
+    moderate
+        If ``True`` (default), apply empirical-Bayes variance moderation (limma-style).
+
+    Returns
+    -------
+    pandas.DataFrame
+        Per-identity DE table with ``identity``, ``gene``, ``log2fc``, ``se``, ``t``,
+        ``p``, ``fdr``, ``mean_logcpm``, and ``n_donors``.
+    """
     d_levels, d_code, k_levels, k_code, g_vec, ref, alt, cov_df, mask, subj_by_d, use_lmm = (
         _prep_baseline(
             adata,
@@ -301,7 +351,44 @@ def differential_abundance(
     _identities: np.ndarray | None = None,
     _cell_keep: np.ndarray | None = None,
 ) -> pd.DataFrame:
-    """Donor-level differential abundance via covariate-adjusted CLR OLS/LMM and Wilcoxon."""
+    """Donor-level differential abundance via covariate-adjusted CLR OLS/LMM and Wilcoxon.
+
+    Computes centred log-ratio (CLR) transformed cell-type proportions per donor and
+    fits covariate-adjusted OLS (independent donors) or ``(1|donor)`` GLS (repeated
+    measures), alongside nonparametric Mann–Whitney or paired Wilcoxon tests.
+
+    Parameters
+    ----------
+    adata
+        Single-cell ``AnnData`` object.
+    donor_key
+        Biological donor ID column in ``adata.obs``.
+    identity_key
+        Disjoint cell-identity column in ``adata.obs``.
+    group_key
+        Condition column in ``adata.obs`` (alias for ``stratum_key``).
+    sample_key
+        Optional visit/capture sample ID column for repeated-measures cohorts.
+    stratum_key
+        Optional alias for ``group_key``.
+    covariates
+        Optional donor-level covariate DataFrame.
+    covariate_keys
+        Optional sample-constant covariate columns in ``adata.obs``.
+    contrast_groups
+        Optional ``(ref, alt)`` tuple when the group column has >2 levels.
+    reference
+        Optional reference group level.
+    pseudocount
+        Pseudocount added to cell counts before CLR transform (default ``0.5``).
+
+    Returns
+    -------
+    pandas.DataFrame
+        Per-identity abundance table with ``mean_prop_ref``, ``mean_prop_alt``,
+        ``prop_diff``, ``clr_shift``, ``clr_se``, 95% CIs, ``clr_p``, ``clr_fdr``,
+        ``wilcoxon_p``, and ``wilcoxon_fdr``.
+    """
     d_levels, d_code, k_levels, k_code, g_vec, ref, alt, cov_df, _, subj_by_d, use_lmm = (
         _prep_baseline(
             adata,
@@ -370,7 +457,21 @@ def differential_abundance(
 
 @dataclass
 class InterpretationBridge:
-    """Unified interpretation linking braidlet decomposition to standard DE and DA."""
+    """Unified interpretation linking braidlet decomposition to standard DE and DA.
+
+    Attributes
+    ----------
+    summary
+        Per-programme regime table combining variance shares, contrast splits, DE gene
+        precision/coverage, and DA concordance.
+    programme_de
+        Overlap between each programme's top loading genes and significant per-identity DE.
+    identity_de_coverage
+        Fraction of per-identity DE genes captured by top programme loadings.
+    identity_da_bridge
+        Alignment between per-identity CLR differential abundance and contrast
+        compositional contributions.
+    """
 
     summary: pd.DataFrame
     programme_de: pd.DataFrame

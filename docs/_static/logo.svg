@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 56" role="img" aria-label="braidlet logo">
+  <g fill="none" stroke-linecap="round" stroke-width="4.5">
+    <!-- Three braided strands in locked Okabe-Ito colours: Composition, Activity, Pairing -->
+    <path d="M10 16 C22 16, 26 40, 38 40 C50 40, 54 16, 66 16" stroke="#0072B2"/>
+    <path d="M10 40 C22 40, 26 16, 38 16 C50 16, 54 40, 66 40" stroke="#E69F00"/>
+    <path d="M10 28 C20 20, 28 20, 38 28 C48 36, 56 36, 66 28" stroke="#D55E00"/>
+  </g>
+  <text x="80" y="37" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="28" font-weight="700" letter-spacing="-0.6" fill="#1A1A1A">braidlet</text>
+</svg>

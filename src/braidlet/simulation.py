@@ -139,7 +139,28 @@ def _counts(rng, weights, scores, scale=None):
 
 
 def simulate(scenario="amplify", *, n_donors=40, cells_per_donor=120, seed=0) -> AnnData:
-    """Generate an AnnData fixture with three identities and two programmes."""
+    """Generate a synthetic ``AnnData`` fixture with three identities and two programmes.
+
+    Parameters
+    ----------
+    scenario
+        Named generative regime. One of ``"composition_only"``, ``"activity_only"``,
+        ``"amplify"``, ``"buffer"``, ``"rare"``, ``"continuous"``, ``"confounded"``,
+        ``"aliased"``, ``"two_group"``, or ``"longitudinal"``.
+    n_donors
+        Number of donors (or total samples for ``"longitudinal"``; default ``40``).
+    cells_per_donor
+        Mean cells sampled per donor (default ``120``).
+    seed
+        Random seed for reproducible synthetic count generation.
+
+    Returns
+    -------
+    anndata.AnnData
+        Simulated count matrix with ``donor``, ``identity``, ``batch``, ``stratum``
+        (and ``sample`` for ``"longitudinal"``) columns in ``obs``, plus ground-truth
+        loading metadata in ``uns["truth"]``.
+    """
     if scenario not in SCENARIOS:
         raise ValueError(f"Unknown scenario {scenario!r}. Choose from {SCENARIOS}")
     if not isinstance(n_donors, Integral) or n_donors < 2:

@@ -410,7 +410,7 @@ def plot_coexpression(
     out_path: str | Path | None = None,
     formats: tuple[str, ...] = ("pdf", "png"),
 ):
-    """3-panel bilinear co-expression figure: edge attribution, |r_C| vs |r_A|, split heatmap."""
+    """3-panel bilinear co-expression figure: edge attribution, ``|r_C|`` vs ``|r_A|``, heatmap."""
     pairs = coexpr.pairs
     if pairs is None or pairs.empty:
         fig, ax = _new_figure(1, 1, figsize=(6.0, 3.0))

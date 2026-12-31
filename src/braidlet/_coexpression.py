@@ -50,7 +50,28 @@ _PAIR_COL_CANDIDATES = (
 
 @dataclass
 class Coexpression:
-    """Result container for bilinear co-expression / GRN decomposition."""
+    """Result container returned by :func:`braidlet.coexpression`.
+
+    Attributes
+    ----------
+    pairs
+        Long-format table of feature pairs per stratum with additive correlation
+        components (``r_obs = r_C + r_A + r_I + r_Delta``), intra-/inter-lineage splits
+        (``r_A_intra``, ``r_A_inter``), dominant attribution labels
+        (``top_intra_identity``, ``top_inter_pair``), jackknife SEs, and BH FDR values.
+    matrices
+        Per-stratum dictionary mapping component names (``r_obs``, ``r_C``, ``r_A``,
+        ``r_A_intra``, ``r_A_inter``, ``r_Delta``) to symmetric feature-by-feature
+        DataFrames.
+    features
+        Ordered list of decomposed feature names.
+    diagnostics
+        Settings, depth-adjustment status, batch-pooling details, and warnings.
+    differential
+        Optional between-stratum differential co-variation table splitting
+        ``diff_r_obs = diff_r_C + diff_r_A + diff_r_I + diff_r_Delta`` with Welch or
+        paired subject-clustered jackknife SEs, ``p``-values, and BH FDR.
+    """
 
     pairs: pd.DataFrame
     matrices: dict[str, dict[str, pd.DataFrame]]
@@ -1054,12 +1075,95 @@ def coexpression(
 ) -> Coexpression:
     """Decompose donor-level pairwise co-variation into C, A_intra, A_inter, I, and Delta.
 
-    Supports raw counts (default, with within-identity log-library depth adjustment when
-    ``adjust_depth=True``), pre-normalised matrices (``normalized=True``), ``adata.raw``
-    (``use_raw=True``), pre-computed scores (``scores_obsm``), gene lists, gene-set dicts,
-    or edge-list DataFrames passed via ``pairs``. Set ``batch_mode="pool"`` with
-    ``batch_key`` to pool within-batch covariance matrices while preserving exact
-    bilinear additivity and covariance-pooled jackknife SEs.
+    Polarises the exact finite-sample variance identity to gene pairs, gene sets,
+    ``scores_obsm`` features, or edge-list DataFrames (e.g., CollecTRI or LIANA),
+    separating compositional Simpson's paradox (``r_C``) from within-lineage donor
+    co-variation (``r_A_intra``), cross-lineage donor co-variation (``r_A_inter``),
+    independent interaction (``r_I``), and abundance–activity coupling (``r_Delta``).
+
+    Parameters
+    ----------
+    adata
+        Single-cell ``AnnData`` object (in-memory or ``backed="r"``).
+    features
+        Sequence of gene names, dict of ``{regulon: [genes]}``, path to a ``.gmt`` file,
+        or ``None`` when ``pairs`` or ``scores_obsm`` supplies features directly.
+    donor_key
+        Column in ``adata.obs`` giving biological donor IDs (required).
+    identity_key
+        Column in ``adata.obs`` giving disjoint cell-type annotations (required).
+    sample_key
+        Optional capture/visit sample ID column for repeated-measures cohorts.
+    stratum_key
+        Optional donor-level group column; two levels trigger differential co-variation
+        in ``Coexpression.differential``.
+    batch_key
+        Optional donor-level batch column.
+    batch_mode
+        How ``batch_key`` is used: ``"pool"`` pools covariance matrices and attribution
+        tensors across valid batches (with covariance-pooled jackknife SEs), whereas
+        ``"block"`` (default) only blocks permutations on ``r_Delta`` and warns that
+        point correlations are unadjusted for batch.
+    layer
+        Optional ``adata.layers`` key.
+    use_raw
+        If ``True``, read expression from ``adata.raw``.
+    normalized
+        If ``True``, treat input as pre-normalised log expression (disables raw-count
+        depth residualization).
+    adjust_depth
+        If ``True`` (default on raw counts), residualise donor-identity means against
+        linear and quadratic log-library size and refit inside every jackknife fold.
+    gene_symbol_col
+        Optional ``adata.var`` column containing gene symbols.
+    scores_obsm
+        Optional ``adata.obsm`` key holding pre-computed cell-level feature scores.
+    pairs
+        Optional list of ``(gene_a, gene_b)`` tuples or edge-list DataFrame
+        (auto-detects ``source/target``, ``ligand/receptor``, ``tf/target``, etc.).
+    contrast_groups
+        Optional ``(ref, alt)`` stratum pair for differential co-variation.
+    min_cells
+        Minimum cells per ``(donor, identity)`` (default ``2``).
+    min_donors
+        Minimum donors per stratum or pooled batch (default ``5``).
+    eb_shrink
+        If ``True``, apply within-stratum Empirical-Bayes shrinkage and refit EB
+        hyperparameters inside every leave-one-subject-out jackknife fold.
+    max_features
+        Memory guard capping total decomposed features (default ``250``; pass ``None``
+        to disable).
+    n_permutations
+        Number of permutations for optional ``r_Delta`` permutation tests (default ``199``).
+    max_perm_pairs
+        Maximum number of top pairs evaluated with permutation tests (default ``250``).
+    strong_r
+        Absolute ``r_obs`` threshold for regime classification (default ``0.45``).
+    diff_r
+        Absolute ``diff_r_obs`` threshold for differential regime labels (default ``0.35``).
+    seed
+        Random seed for deterministic permutations.
+
+    Returns
+    -------
+    Coexpression
+        Result container with ``pairs``, ``matrices``, ``differential``, ``diagnostics``,
+        ``.summary()``, ``.write()``, and ``.plot()``.
+
+    Examples
+    --------
+    >>> import braidlet as bl
+    >>> adata = bl.simulate("two_group", n_donors=40, cells_per_donor=120, seed=0)
+    >>> co = bl.coexpression(
+    ...     adata,
+    ...     list(adata.var_names[:12]),
+    ...     donor_key="donor",
+    ...     identity_key="identity",
+    ...     stratum_key="stratum",
+    ...     batch_key="batch",
+    ...     batch_mode="pool",
+    ... )
+    >>> co.summary()
     """
     if not donor_key or not identity_key:
         raise ValueError("donor_key and identity_key are required")

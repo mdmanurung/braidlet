@@ -618,10 +618,30 @@ def _varimax(loadings: np.ndarray, max_iter=500, tol=1e-8):
 
 @dataclass
 class DonorProgrammes:
-    """Signed programme loadings on standardised scran log1p features.
+    """Signed programme loadings on standardised scran or library log1p features.
 
     Stores the discovery ``reference`` gene shares and ``median_total`` so that
-    ``score()`` scales new query batches to the exact discovery pseudo-cell.
+    :meth:`score` projects new query cohorts onto the exact discovery pseudo-cell scale.
+    Persist and reload trained programmes with :meth:`save` and :meth:`load`.
+
+    Attributes
+    ----------
+    genes
+        Array of screened gene names in loading order.
+    loadings
+        Varimax-rotated loading matrix of shape ``(n_programmes, n_genes)``.
+    scale
+        Per-gene standardisation scales (within-donor SDs) of shape ``(n_genes,)``.
+    eigenvalues
+        Eigenvalues of the noise-corrected donor covariance matrix.
+    explained
+        Fraction of donor-level variance explained by each programme.
+    diagnostics
+        Normalisation mode, rank selection metadata, and gene-screen diagnostics.
+    median_total
+        Median library total recorded on the discovery cohort.
+    reference
+        Discovery pseudo-cell gene-share reference vector used for ``scran`` scoring.
     """
 
     genes: np.ndarray

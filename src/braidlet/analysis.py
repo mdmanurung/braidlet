@@ -70,7 +70,38 @@ def _json_default(obj):
 
 @dataclass
 class Analysis:
-    """Tidy tables for a single analysis. All row identifiers are explicit."""
+    """Tidy tables and diagnostics returned by :func:`braidlet.analyse` / :func:`braidlet.estimate`.
+
+    Attributes
+    ----------
+    coverage
+        Donor eligibility, batch assignment, and per-donor cell counts.
+    profiles
+        Per-donor, per-identity cell counts, proportions, and mean programme scores.
+    reference
+        Common mean identity proportions across retained donors.
+    donors
+        Per-donor observed and standardised programme scores alongside composition and
+        activity coordinates.
+    components
+        Variance decomposition table (``observed``, ``composition``, ``activity``,
+        ``interaction``, ``delta``, raw plug-in terms, shares, jackknife SEs / 95% CIs,
+        and batch-blocked permutation ``delta_perm_p``).
+    diagnostics
+        Run settings, versions, ``support_mode``, cross-fit alignment metrics, and warnings.
+    contrast
+        Optional :class:`~braidlet.Contrast` for two-group or continuous exposures.
+    programmes
+        Optional :class:`~braidlet.DonorProgrammes` learned during unsupervised discovery.
+    de
+        Optional pseudobulk differential expression table.
+    da
+        Optional donor-level differential abundance table.
+    bridge
+        Optional :class:`~braidlet.InterpretationBridge` linking variance regimes to DE/DA.
+    milo_bridge
+        Optional neighborhood-level bridge table from Milo, ``miloDE``, or ``LEMUR``.
+    """
 
     coverage: pd.DataFrame
     profiles: pd.DataFrame
@@ -379,7 +410,53 @@ def estimate(
     n_permutations: int = 199,
     seed: int = 0,
 ) -> Analysis:
-    """Decompose fixed cell scores on disjoint identities with jackknife & permutation inference."""
+    """Decompose fixed cell scores on disjoint identities with jackknife & permutation inference.
+
+    Parameters
+    ----------
+    scores
+        Finite 2-D array or DataFrame of shape ``(n_cells, n_programmes)`` holding
+        pre-computed cell-level programme scores.
+    donors
+        Sample or donor identifier for each cell (length ``n_cells``).
+    identities
+        Disjoint cell-identity label for each cell (length ``n_cells``).
+    strata
+        Optional donor-level group labels; decomposition is run separately per stratum.
+    batches
+        Optional donor-level batch labels used for batch-blocked permutation tests and
+        batch-stratified sensitivity analysis.
+    subjects
+        Optional biological subject identifier when ``donors`` holds repeated visits
+        or captures per subject.
+    names
+        Optional unique programme names (inferred from ``scores.columns`` when a DataFrame).
+    min_cells
+        Minimum cells per ``(donor, identity)`` required for complete-case support
+        (default ``2``).
+    min_donors
+        Minimum eligible donors required per stratum (default ``5``).
+    eb_shrink
+        If ``True``, apply within-stratum Empirical-Bayes Dirichlet–Multinomial and
+        Gaussian BLUP shrinkage with ``posterior=True`` expectation so 100% of donors
+        are retained even under structural zeros.
+    reference
+        Optional custom reference proportion vector across ``identity_levels``.
+    identity_levels
+        Optional explicit ordered list of identity labels.
+    support_thresholds
+        Tuple of ``min_cells`` thresholds evaluated in ``Analysis.support``.
+    n_permutations
+        Number of batch/subject-blocked permutations for ``delta_perm_p`` (default ``199``).
+    seed
+        Random seed for deterministic permutations.
+
+    Returns
+    -------
+    Analysis
+        Result container holding ``components``, ``donors``, ``profiles``, ``coverage``,
+        ``retention``, ``support``, ``batch_sensitivity``, and ``diagnostics``.
+    """
     _check_cell_index(scores, donors, identities, strata, batches, subjects)
     for key, v, floor in [("min_cells", min_cells, 2), ("min_donors", min_donors, 3)]:
         if not isinstance(v, (int, np.integer)) or v < floor:
@@ -945,7 +1022,128 @@ def analyse(
     key_added: str = "braidlet",
     seed=0,
 ) -> Analysis:
-    """Learn donor programmes (or score external signatures) and decompose donor variance."""
+    """Learn donor programmes (or score external signatures) and decompose donor variance.
+
+    Runs the complete donor-level workflow from raw single-cell UMI counts (in-memory or
+    ``backed="r"`` HDF5 ``AnnData``) to cross-fitted programme discovery (or curated
+    ``gene_sets`` / ``scores_obsm`` scoring), noise-corrected four-way variance
+    decomposition, two-group or continuous Kitagawa–Oaxaca / Shapley contrasts,
+    optional DE/DA baselines, and diagnostic tables.
+
+    Parameters
+    ----------
+    adata
+        Single-cell ``AnnData`` object containing nonnegative raw UMI counts in ``X``
+        (or in ``layer`` / ``adata.raw``). Supports ``backed="r"`` mode.
+    donor_key
+        Column in ``adata.obs`` giving the biological donor ID.
+    identity_key
+        Column in ``adata.obs`` giving disjoint cell-type or lineage annotations (required).
+    sample_key
+        Optional column in ``adata.obs`` giving capture/visit sample IDs when donors
+        contribute repeated longitudinal or multi-sample observations.
+    stratum_key
+        Optional donor-constant group column (e.g., disease status, timepoint, or numeric
+        exposure). Two levels automatically trigger :func:`braidlet.contrast`.
+    batch_key
+        Optional donor-constant batch/site/pool column used for batch-blocked permutation
+        tests and :func:`braidlet.tl.batch_stratified_decomposition`.
+    subject_key
+        Optional alias for biological subject ID when ``donor_key`` holds sample IDs.
+    layer
+        Optional ``adata.layers`` key containing counts (or log-expression when
+        ``normalized=True``).
+    use_raw
+        If ``True``, read counts from ``adata.raw``.
+    normalized
+        If ``True``, treat the expression matrix as pre-normalised log expression
+        (supported with ``gene_sets`` or ``scores_obsm``).
+    covariate_keys
+        Optional sample-constant columns in ``adata.obs`` regressed out during programme
+        discovery and contrast estimation.
+    gene_symbol_col
+        Optional column in ``adata.var`` storing gene symbols when ``adata.var_names``
+        contains Ensembl IDs.
+    scores_obsm
+        Optional key in ``adata.obsm`` holding pre-computed cell scores (bypasses
+        programme discovery).
+    gene_sets
+        Optional dictionary ``{name: [genes]}`` or path to a ``.gmt`` file of curated
+        signatures (bypasses unsupervised discovery).
+    n_programmes
+        Number of programmes to discover, or ``"auto"`` (default) to maximise split-half
+        reproducible factors at cosine ``>= 0.8``.
+    n_genes
+        Number of top donor-signal genes retained by :func:`braidlet.tl.gene_screen`
+        (default ``3000``).
+    species
+        Species for automated technical-gene QC (``"auto"``, ``"human"``, ``"mouse"``,
+        or ``"none"``).
+    size_factors
+        Cell scaling method: ``"scran"`` (default pooled deconvolution) or ``"library"``.
+    screen_in_folds
+        If ``True`` (default), re-run gene screening strictly inside each cross-fit donor
+        half to avoid gene-selection optimism.
+    centre_within_donor
+        If ``True``, apply Frisch–Waugh within-donor centring during programme discovery
+        for paired longitudinal designs.
+    rare_identity_strategy
+        Handling for rare identities failing ``min_cells`` in ``< min_donor_frac`` of
+        donors: ``"drop_donors"`` (complete case), ``"collapse_other"``,
+        ``"drop_identities"``, or ``"shrink"`` (within-stratum Empirical-Bayes shrinkage).
+    min_donor_frac
+        Minimum fraction of donors meeting ``min_cells`` for an identity to be considered
+        well-supported (default ``0.8``).
+    contrast
+        Boolean override controlling whether :func:`braidlet.contrast` runs automatically.
+    contrast_groups
+        Optional ``(ref, alt)`` tuple specifying two strata to contrast when
+        ``stratum_key`` has more than two levels.
+    coarse_identities
+        Optional mapping ``{fine_label: coarse_label}`` to run an annotation-granularity
+        sensitivity check inside the contrast.
+    baselines
+        If ``True``, also run built-in :func:`braidlet.pseudobulk_de`,
+        :func:`braidlet.differential_abundance`, and :func:`braidlet.bridge`.
+    min_cells
+        Minimum cells per ``(donor, identity)`` cell (default ``2``).
+    min_donors
+        Minimum donors per stratum (default ``5``).
+    reference
+        Optional custom reference proportion vector.
+    identity_levels
+        Optional explicit ordered identity levels.
+    support_thresholds
+        Thresholds evaluated in ``Analysis.support``.
+    n_permutations
+        Number of batch/subject-blocked permutations for ``delta_perm_p`` (default ``199``).
+    store
+        If ``True``, store identity labels and cell scores on an in-memory ``adata``.
+    key_added
+        Prefix for keys written when ``store=True`` (default ``"braidlet"``).
+    seed
+        Random seed for deterministic splits and permutations.
+
+    Returns
+    -------
+    Analysis
+        Container holding all tidy tables, optional ``contrast``, learned ``programmes``,
+        ``diagnostics``, and ``.write()`` / ``.plot()`` / ``.bridge_with()`` methods.
+
+    Examples
+    --------
+    >>> import braidlet as bl
+    >>> adata = bl.simulate("two_group", n_donors=40, cells_per_donor=120, seed=0)
+    >>> res = bl.analyse(
+    ...     adata,
+    ...     donor_key="donor",
+    ...     stratum_key="stratum",
+    ...     identity_key="identity",
+    ...     batch_key="batch",
+    ...     covariate_keys=["batch"],
+    ... )
+    >>> res.summary().head()
+    """
     from .donor import discover_programmes, read_gmt, score_gene_sets
 
     if identity_key is None or identity_key not in adata.obs:

@@ -163,7 +163,7 @@ def render_schematic(out_dir: Path) -> None:
         0.018,
         0.952,
         "One finite-sample noise-corrected algebraic identity across variance decomposition, "
-        "causal/longitudinal contrasts, and co-expression",
+        "two-group/longitudinal contrasts, and donor co-variation",
         fontsize=6.3,
         color=COL_MUTED,
         ha="left",
@@ -452,11 +452,11 @@ def render_schematic(out_dir: Path) -> None:
     ax.text(
         mx[0] + 0.011,
         0.303,
-        r"$\Delta\bar{Y} = \mathrm{PNDE}\;(\mathrm{direct}) + \mathrm{PIE}\;(\mathrm{comp.}) "
-        r"+ \mathrm{INT}_{\mathrm{med}}$"
+        r"$\Delta\bar{Y} = \mathrm{direct\_ref} + \mathrm{indirect\_ref} "
+        r"+ \mathrm{interaction}$"
         "\n"
         r"$\mathrm{Slope}\;\partial_x \bar{Y} = \mathrm{Comp.\;slope} + \mathrm{Act.\;slope}$",
-        fontsize=5.35,
+        fontsize=5.25,
         color="#222222",
         va="top",
         linespacing=1.42,
@@ -472,7 +472,7 @@ def render_schematic(out_dir: Path) -> None:
         ax3a.scatter([vv], [yy], color=cc, s=18, zorder=5)
     ax3a.set_yticks([0, 1, 2])
     ax3a.set_yticklabels(
-        ["PNDE\n(Direct)", "PIE\n(Comp.)", "Total\n(Bulk)"], fontsize=5.0, color="#222222"
+        ["Activity\n(direct)", "Comp.\n(indirect)", "Total\n(Bulk)"], fontsize=5.0, color="#222222"
     )
     ax3a.set_xlim(-0.95, 1.02)
     ax3a.set_ylim(-0.55, 2.55)
@@ -544,7 +544,7 @@ def render_schematic(out_dir: Path) -> None:
         ]
     )
     ax3b2.imshow(m_a, cmap="RdBu_r", vmin=-1, vmax=1)
-    ax3b2.set_title(r"$r_A$ (True GRN)", fontsize=5.2, fontweight="bold", color="#B87600", pad=2.5)
+    ax3b2.set_title(r"$r_A$ (Intrinsic)", fontsize=5.2, fontweight="bold", color="#B87600", pad=2.5)
     ax3b2.set_xticks([0.5, 2.5])
     ax3b2.set_xticklabels(["CD3D/E", "IFN"], fontsize=4.8)
     ax3b2.set_yticks([])
@@ -555,9 +555,9 @@ def render_schematic(out_dir: Path) -> None:
     ax.text(
         mx[1] + 0.011,
         0.095,
-        "• Separates Simpson's paradox ($r_C$) from GRNs ($r_A$)\n"
+        "• Separates Simpson's paradox ($r_C$) from $r_A$\n"
         "• Pinpoints exact top intra-lineage & inter-lineage pair\n"
-        "• Pool/block batch modes · LOO differential rewiring FDR\n"
+        "• Pool/block batch modes · LOO differential FDR\n"
         "• Direct decoupler CollecTRI & LIANA DataFrame input",
         fontsize=5.15,
         color="#2A2A2A",

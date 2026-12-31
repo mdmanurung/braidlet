@@ -54,6 +54,27 @@ _WEBB6 = np.array(
 
 @dataclass
 class Contrast:
+    """Result container returned by :func:`braidlet.contrast` (and ``Analysis.contrast``).
+
+    Attributes
+    ----------
+    split
+        Zero-fill-free Shapley and Kitagawa–Oaxaca 3-way decomposition table containing
+        ``bulk_shift``, ``pairing_cov_shift``, ``total``, ``composition``, ``activity``,
+        ``direct_ref``, ``indirect_ref``, ``interaction_shift``, ``interaction_share``,
+        leave-one-subject-out jackknife SEs, and wild-cluster bootstrap ``p``/FDR values.
+    composition
+        Per-identity abundance shift table (proportions and CLR shifts).
+    shift
+        Per-identity within-cell-type activity shift table with WLS/GLS standard errors
+        and Satterthwaite degrees of freedom.
+    diagnostics
+        Model metadata (``model``, ``inference``, ``exposure_type``, estimable identity
+        counts, excluded fraction mass, and warnings).
+    adjusted
+        Optional covariate-adjusted per-identity contribution table.
+    """
+
     split: pd.DataFrame
     composition: pd.DataFrame
     shift: pd.DataFrame
@@ -1010,7 +1031,65 @@ def contrast(
     n_permutations=999,
     seed=0,
 ):
-    """Split a two-group or continuous exposure effect into composition, activity, and synergy."""
+    """Split a two-group or continuous exposure effect into composition, activity, and interaction.
+
+    Fits leak-free DerSimonian–Laird WLS (independent donors) or exact 1-random-intercept
+    Woodbury GLS ``(1|subject)`` with closed-form Satterthwaite degrees of freedom
+    (repeated measures), and computes zero-fill-free Shapley + Kitagawa–Oaxaca 3-way
+    splits plus exact ``bulk_shift = total + pairing_cov_shift`` closure with
+    subject-clustered jackknife SEs and marginal-null Rademacher/Webb wild-cluster
+    bootstrap inference.
+
+    Parameters
+    ----------
+    scores
+        2-D array or DataFrame of shape ``(n_cells, n_programmes)`` of cell scores.
+    donors
+        Sample or donor identifier for each cell.
+    identities
+        Disjoint cell-identity label for each cell.
+    groups
+        Donor-level binary group labels or continuous numeric exposure values, passed as
+        a donor-indexed ``pandas.Series``, a ``dict`` mapping ``donor -> value``, or a
+        1-D sequence aligned to sorted donor levels.
+    subjects
+        Optional biological subject mapping (donor-indexed Series, dict, or sequence)
+        when ``donors`` holds repeated visits per subject.
+    covariates
+        Optional donor-indexed ``pandas.DataFrame`` (or dict) of nuisance covariates
+        adjusted in WLS/GLS.
+    names
+        Optional unique programme names.
+    min_cells
+        Minimum cells per ``(donor, identity)`` required for inclusion (default ``2``).
+    identity_levels
+        Optional explicit ordered identity levels.
+    reference
+        Optional reference group level (for binary contrasts).
+    contrast_groups
+        Optional ``(ref, alt)`` tuple selecting two levels when ``groups`` has >2 levels.
+    exposure_type
+        ``"auto"`` (default), ``"binary"``, or ``"continuous"``.
+    coarse
+        Optional mapping ``{fine_label: coarse_label}`` triggering an annotation-granularity
+        sensitivity row (``resolution == "coarse"``).
+    resolution_tolerance
+        Threshold on ``|delta composition_share|`` for setting ``resolution_flag=True``
+        (default ``0.10``).
+    precision_weights
+        If ``True`` (default), weight identities using leak-free null-model
+        DerSimonian–Laird precision weights.
+    n_permutations
+        Number of wild-cluster bootstrap draws (default ``999``).
+    seed
+        Random seed for deterministic bootstrap draws.
+
+    Returns
+    -------
+    Contrast
+        Result container with ``split``, ``composition``, ``shift``, ``adjusted``, and
+        ``diagnostics``.
+    """
     d_levels, k_levels, n, m, v = aggregate_donor_moments(
         scores, donors, identities, identity_levels=identity_levels
     )

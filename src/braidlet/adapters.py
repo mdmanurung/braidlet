@@ -492,7 +492,45 @@ def bridge(
     top_k: int = 30,
     fdr_cutoff: float = 0.05,
 ):
-    """Unified one-call bridge from external or built-in DE, DA, Milo, miloDE, and LEMUR."""
+    """Unified one-call bridge from external or built-in DE, DA, Milo, miloDE, and LEMUR.
+
+    Auto-adapts standard column schemas from ``PyDESeq2``/``DESeq2``, ``dreamlet``,
+    ``edgeR``, ``scanpy``, ``crumblr``, ``scCODA``, ``propeller``, ``Milo``/``pertpy``,
+    ``miloDE``, and ``LEMUR`` and links them to ``braidlet`` variance/contrast regimes.
+
+    Parameters
+    ----------
+    analysis
+        An :class:`~braidlet.Analysis` instance returned by :func:`braidlet.analyse`.
+    de
+        Optional external or built-in per-identity differential expression table.
+    da
+        Optional external or built-in differential abundance table.
+    milo_da
+        Optional Milo neighborhood DA table (or ``milo_adata.obs`` / ``mdata["milo"].obs``).
+    milode
+        Optional ``miloDE`` neighborhood-level differential expression table.
+    lemur
+        Optional ``LEMUR`` latent-embedding differential expression table.
+    cell_identities
+        Optional cell-to-identity mapping required when adapting raw ``LEMUR``
+        neighborhoods without an explicit identity column.
+    auto_adapt
+        If ``True`` (default), automatically normalise external tool column names.
+    attach
+        If ``True`` (default), attach adapted tables and bridge summaries directly onto
+        ``analysis`` and return ``analysis``; otherwise return the bridge object(s).
+    top_k
+        Number of top programme loading genes checked for DE overlap (default ``30``).
+    fdr_cutoff
+        FDR significance threshold used for overlap and coverage counts (default ``0.05``).
+
+    Returns
+    -------
+    Analysis or InterpretationBridge
+        The updated ``analysis`` when ``attach=True``, otherwise the
+        :class:`~braidlet.InterpretationBridge` (or tuple ``(bridge, milo_bridge)``).
+    """
     from .baselines import bridge_interpretation
 
     if (

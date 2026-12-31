@@ -52,6 +52,17 @@ Changelog = "https://github.com/mdmanurung/braidlet/blob/main/CHANGELOG.md"
 [project.optional-dependencies]
 plot = ["matplotlib>=3.8,<4"]
 dev = ["matplotlib>=3.8,<4", "pytest>=8,<9", "ruff>=0.9", "build>=1.2", "twine>=5"]
+docs = [
+  "matplotlib>=3.8,<4",
+  "sphinx>=7.4,<9",
+  "sphinx-book-theme>=1.1",
+  "myst-parser>=3.0",
+  "sphinx-design>=0.6",
+  "sphinx-copybutton>=0.5",
+  "sphinx-autodoc-typehints>=2.2",
+  "sphinxcontrib-bibtex>=2.6",
+  "sphinxext-opengraph>=0.9",
+]
 
 [tool.setuptools.package-data]
 braidlet = ["py.typed"]
