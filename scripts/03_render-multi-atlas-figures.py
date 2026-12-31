@@ -139,7 +139,7 @@ SHAPE_SEX = {"Female (n=565)": "o", "Male (n=416)": "^"}
 PAL_REGIME = {
     "Compositional": "#0072B2",
     "Coupled / mixed": "#D55E00",
-    "Regulatory": "#E69F00",
+    "Intrinsic (r_A)": "#E69F00",
 }
 
 PAL_GRN_AGE = {
@@ -380,10 +380,15 @@ def render_fig_m1(out_dir: Path) -> None:
         )
         res_rows.append({"label": lbl, "coarse_pct": 100 * c_val, "fine_pct": 100 * f_val})
 
+    pz_c_panel = (
+        "author_coarse10_ctcov267_matched"
+        if (pz_sle["panel"] == "author_coarse10_ctcov267_matched").any()
+        else "author_coarse10_all274"
+    )
     pz_c = float(
-        pz_sle[
-            (pz_sle["panel"] == "author_coarse10_all274") & (pz_sle["programme"] == "CytoT_GZMH")
-        ]["composition_share"].iloc[0]
+        pz_sle[(pz_sle["panel"] == pz_c_panel) & (pz_sle["programme"] == "CytoT_GZMH")][
+            "composition_share"
+        ].iloc[0]
     )
     pz_f = float(
         pz_sle[
@@ -599,7 +604,7 @@ def render_fig_m2(out_dir: Path) -> None:
             "binary",
         ),
         (
-            "Perez Asian vs Eur SLE\nISG / IFN (n=159)",
+            "Perez Asian vs Eur SLE\nISG / IFN (n=158)",
             pz_an[
                 (pz_an["feature_set"] == "curated")
                 & (pz_an["programme"] == "ISG_IFN")
@@ -626,7 +631,11 @@ def render_fig_m2(out_dir: Path) -> None:
     z_rows = []
     for label, row, kind in cases:
         specs = (
-            [("Total", "total"), ("Direct (ref. comp.)", "pnde"), ("Indirect (comp.)", "pie")]
+            [
+                ("Total", "total"),
+                ("Direct (ref. comp.)", "direct_ref"),
+                ("Indirect (comp.)", "indirect_ref"),
+            ]
             if kind == "binary"
             else [
                 ("Total", "total"),
@@ -931,7 +940,7 @@ def render_fig_m3(out_dir: Path) -> None:
             colour="#111111",
         )
         + labs(
-            title="P3 (HLA-II) negative buffering",
+            title="P3 (HLA-II) pairing (null)",
             x="Donor composition coordinate (score)",
             y="Donor activity coordinate (score)",
         )
@@ -981,7 +990,7 @@ def render_fig_m4(out_dir: Path) -> None:
     reg_map = {
         "compositional": "Compositional",
         "coupled_mixed": "Coupled / mixed",
-        "regulatory": "Regulatory",
+        "regulatory": "Intrinsic (r_A)",
     }
     for label, path, strat in grn_sources:
         g = pd.read_csv(path)
@@ -1006,7 +1015,7 @@ def render_fig_m4(out_dir: Path) -> None:
     bar_df["cohort"] = pd.Categorical(bar_df["cohort"], categories=cohort_order, ordered=True)
     bar_df["regime"] = pd.Categorical(
         bar_df["regime"],
-        categories=["Compositional", "Coupled / mixed", "Regulatory"],
+        categories=["Compositional", "Coupled / mixed", "Intrinsic (r_A)"],
         ordered=True,
     )
 
@@ -1111,10 +1120,14 @@ def render_fig_m4(out_dir: Path) -> None:
         + guides(colour=guide_legend(nrow=1), shape=guide_legend(nrow=1))
     )
 
-    # Panel c: Perez SLE diff_r_A vs diff_r_Delta (14/14 diff_r_Delta are ISG <-> T4 naive)
+    # Panel c: Perez SLE diff_r_A vs diff_r_Delta
     pg = pd.read_csv(ROOT / "runs/perez_sle_2022/grn_differential.csv")
     sig_a = pg["diff_r_A_fdr"] < FDR_CUTOFF
     sig_d = pg["diff_r_Delta_fdr"] < FDR_CUTOFF
+    naive_t = frozenset({"CCR7", "SELL", "TCF7", "LEF1", "IL7R", "MAL", "CD3D", "CD3E", "CD4"})
+    is_isg_naive = (pg["feature_a"].isin(ISG_GENES) & pg["feature_b"].isin(naive_t)) | (
+        pg["feature_b"].isin(ISG_GENES) & pg["feature_a"].isin(naive_t)
+    )
     pg["cat"] = np.select(
         [sig_a & sig_d, sig_d, sig_a],
         ["Both", "ISG↔T4 naive (r_Δ)", "Intrinsic (r_A)"],
@@ -1129,14 +1142,15 @@ def render_fig_m4(out_dir: Path) -> None:
     pg_bg = pg[pg["cat"] == "NS"]
     pg_fg = pg[pg["cat"] != "NS"]
     n_sig_d = int(sig_d.sum())
+    n_sig_d_in = int((sig_d & is_isg_naive).sum())
     n_sig_a = int(sig_a.sum())
+    hit_word = "hit" if n_sig_a == 1 else "hits"
 
     pg_labels = pd.DataFrame(
         [
             {"pair_lbl": "IFI44L–LEF1", "lx": -0.23, "ly": -0.43},
             {"pair_lbl": "SELL–CD4", "lx": -0.32, "ly": 0.24},
-            {"pair_lbl": "OAS1–RSAD2", "lx": 0.28, "ly": 0.26},
-            {"pair_lbl": "JUN–NFKBIA", "lx": 0.30, "ly": -0.10},
+            {"pair_lbl": "FOS–TNFAIP3", "lx": 0.24, "ly": 0.29},
         ]
     ).merge(
         pg[["pair_lbl", "diff_r_A", "diff_r_Delta"]], on="pair_lbl", how="inner", validate="1:1"
@@ -1164,13 +1178,14 @@ def render_fig_m4(out_dir: Path) -> None:
         )
         + scale_colour_manual(values=PAL_GRN_SLE)
         + scale_shape_manual(values=SHAPE_GRN_SLE)
-        + coord_cartesian(xlim=(-0.46, 0.46), ylim=(-0.49, 0.34))
+        + coord_cartesian(xlim=(-0.46, 0.52), ylim=(-0.49, 0.36))
         + annotate(
             "text",
-            x=0.44,
+            x=0.50,
             y=-0.46,
             label=(
-                f"{n_sig_d}/{n_sig_d} diff r_Δ hits\nare ISG ↔ T4 naive\n({n_sig_a} diff r_A hits)"
+                f"{n_sig_d_in}/{n_sig_d} diff r_Δ hits\n"
+                f"are ISG ↔ T4 naive\n({n_sig_a} diff r_A {hit_word})"
             ),
             ha="right",
             va="bottom",

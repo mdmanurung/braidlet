@@ -213,6 +213,34 @@ def compute_fig1(st: ad.AnnData, out_dir: Path) -> dict:
     for col in ("total", "composition", "activity"):
         split = _add_t_ci(split, col, f"{col}_se", dof)
     split.to_csv(out_dir / "fig1_severity_slopes.csv", index=False)
+
+    # Categorical severity sensitivity (each COVID severity vs Healthy, Site + sex adjusted).
+    cat_frames = []
+    for sev_lbl in ("Asymptomatic", "Mild", "Moderate", "Severe", "Critical"):
+        sel_cat = np.isin(
+            st_s.obs["Status_on_day_collection_summary"].astype(str).to_numpy(),
+            ["Healthy", sev_lbl],
+        )
+        d_sub = d_meta[d_meta["severity_label"].isin(["Healthy", sev_lbl])].copy()
+        c_cat = bl.contrast(
+            scores[sel_cat],
+            donors[sel_cat],
+            lineage[sel_cat],
+            d_sub["severity_label"].astype(str),
+            covariates=d_sub[["Site", "sex"]],
+            names=sig_names,
+            contrast_groups=("Healthy", sev_lbl),
+            n_permutations=N_PERM_CONTRAST,
+            seed=SEED,
+        )
+        cat_sp = c_cat.split.copy()
+        cat_sp.insert(0, "severity_level", sev_lbl)
+        cat_sp["n_healthy"] = int((d_sub["severity_label"] == "Healthy").sum())
+        cat_sp["n_level"] = int((d_sub["severity_label"] == sev_lbl).sum())
+        cat_frames.append(cat_sp)
+    pd.concat(cat_frames, ignore_index=True).to_csv(
+        out_dir / "fig1_severity_categorical.csv", index=False
+    )
     dt = time.perf_counter() - t0
     print(f"[Fig 1] Computed in {dt:.1f}s ({len(donor_tbl)} donors)")
     return {"fig1_n_donors": int(len(donor_tbl)), "fig1_inference": c_sev.diagnostics["inference"]}
@@ -283,7 +311,7 @@ def compute_fig2(st: ad.AnnData, out_dir: Path) -> tuple[ad.AnnData, dict]:
     summ_genes = res_long.summary()[["programme", "top_genes"]].drop_duplicates("programme")
     split = res_long.contrast.split.merge(summ_genes, on="programme", how="left", validate="m:1")
     dof = float(res_long.contrast.diagnostics["n_subjects"] - 1)
-    for col in ("total", "pnde", "pie", "int_med"):
+    for col in ("total", "direct_ref", "indirect_ref", "interaction_shift"):
         split = _add_t_ci(split, col, f"{col}_se", dof)
     split.to_csv(out_dir / "fig2_paired_contrast.csv", index=False)
 
@@ -296,13 +324,17 @@ def compute_fig2(st: ad.AnnData, out_dir: Path) -> tuple[ad.AnnData, dict]:
     }
 
 
-def compute_fig3_and_5a(st: ad.AnnData, coarse_map: dict[str, str], out_dir: Path) -> tuple:
+def compute_fig3_and_5a(
+    st: ad.AnnData, coarse_map: dict[str, str], out_dir: Path, *, force: bool = False
+) -> tuple:
     """Figure 3 (variance coupling + P4 null) and coarse/lineage resolution baseline for Fig 5a."""
     t0 = time.perf_counter()
     cache_dir = out_dir / "_res_coarse"
-    if (cache_dir / "profiles.csv").exists() and (
-        cache_dir / "contrast" / "contrast_split.csv"
-    ).exists():
+    if (
+        not force
+        and (cache_dir / "profiles.csv").exists()
+        and (cache_dir / "contrast" / "contrast_split.csv").exists()
+    ):
         print("[Fig 3] Reusing cached _res_coarse outputs")
         prof_all = pd.read_csv(cache_dir / "profiles.csv")
         coarse_split = pd.read_csv(cache_dir / "contrast" / "contrast_split.csv")
@@ -318,7 +350,7 @@ def compute_fig3_and_5a(st: ad.AnnData, coarse_map: dict[str, str], out_dir: Pat
             n_permutations=N_PERM_DELTA,
             seed=SEED,
         )
-        res_coarse.write(cache_dir)
+        res_coarse.write(cache_dir, overwrite=True)
         summ = res_coarse.summary()[
             ["stratum", "programme", "top_genes", "reproducibility", "technical_flag"]
         ]
@@ -326,6 +358,12 @@ def compute_fig3_and_5a(st: ad.AnnData, coarse_map: dict[str, str], out_dir: Pat
             summ, on=["stratum", "programme"], how="left", validate="1:1"
         )
         comp.to_csv(out_dir / "fig3_components.csv", index=False)
+        if res_coarse.batch_sensitivity is not None:
+            res_coarse.batch_sensitivity.to_csv(
+                out_dir / "fig3_coarse_batch_sensitivity.csv", index=False
+            )
+        if res_coarse.programme_checks is not None:
+            res_coarse.programme_checks.to_csv(out_dir / "fig3_programme_checks.csv", index=False)
         prof_all = res_coarse.profiles
         coarse_split = res_coarse.contrast.split
 
@@ -492,9 +530,9 @@ def compute_fig5(
                     "n_identities": 6 if r["resolution"] == "identity" else 4,
                     "composition_share": float(r["composition_share"]),
                     "total": float(r["total"]),
-                    "pnde": float(r["pnde"]),
-                    "pie": float(r["pie"]),
-                    "int_med": float(r["int_med"]),
+                    "direct_ref": float(r["direct_ref"]),
+                    "indirect_ref": float(r["indirect_ref"]),
+                    "interaction_shift": float(r["interaction_shift"]),
                 }
             )
 
@@ -546,9 +584,9 @@ def compute_fig5(
                 "n_identities": 6 if r["resolution"] == "identity" else 4,
                 "composition_share": float(r["composition_share"]),
                 "total": float(r["total"]),
-                "pnde": float(r["pnde"]),
-                "pie": float(r["pie"]),
-                "int_med": float(r["int_med"]),
+                "direct_ref": float(r["direct_ref"]),
+                "indirect_ref": float(r["indirect_ref"]),
+                "interaction_shift": float(r["interaction_shift"]),
             }
         )
     for _, r in res_fine42.contrast.split[
@@ -562,12 +600,17 @@ def compute_fig5(
                 "n_identities": 42,
                 "composition_share": float(r["composition_share"]),
                 "total": float(r["total"]),
-                "pnde": float(r["pnde"]),
-                "pie": float(r["pie"]),
-                "int_med": float(r["int_med"]),
+                "direct_ref": float(r["direct_ref"]),
+                "indirect_ref": float(r["indirect_ref"]),
+                "interaction_shift": float(r["interaction_shift"]),
             }
         )
     pd.DataFrame(unsup_rows + sig_rows).to_csv(out_dir / "fig5_resolution_compare.csv", index=False)
+    res_fine42.components.to_csv(out_dir / "fig5_fine42_components.csv", index=False)
+    if res_fine42.batch_sensitivity is not None:
+        res_fine42.batch_sensitivity.to_csv(
+            out_dir / "fig5_fine42_batch_sensitivity.csv", index=False
+        )
 
     # 5b: Structural-zero sparsity matrix (113 donors x 42 subtypes) + retention curves.
     ct42 = pd.crosstab(st.obs["patient_id"].astype(str), st.obs["author_cell_type"].astype(str))
@@ -631,12 +674,12 @@ def compute_fig5(
         )
     pd.DataFrame(ret_rows).to_csv(out_dir / "fig5_retention_curve.csv", index=False)
 
-    # 5c: Fine 42-subtype VanderWeele split (Covid - Healthy, Site+sex adjusted).
+    # 5c: Fine 42-subtype Kitagawa-Oaxaca split (Covid - Healthy, Site+sex adjusted).
     f42_split = res_fine42.contrast.split[
         res_fine42.contrast.split["resolution"] == "identity"
     ].copy()
     dof = float(res_fine42.diagnostics["retained"] - 1)
-    for col in ("total", "pnde", "pie", "int_med"):
+    for col in ("total", "direct_ref", "indirect_ref", "interaction_shift"):
         f42_split = _add_t_ci(f42_split, col, f"{col}_se", dof)
     f42_split.to_csv(out_dir / "fig5_fine42_vanderweele.csv", index=False)
 
@@ -652,19 +695,24 @@ def compute_fig5(
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: 01_compute-proof-tables.py <out_dir>")
-    out_dir = Path(sys.argv[1])
+    args = [a for a in sys.argv[1:] if a != "--force"]
+    force = "--force" in sys.argv[1:]
+    if len(args) != 1:
+        raise SystemExit("Usage: 01_compute-proof-tables.py [--force] <out_dir>")
+    out_dir = Path(args[0])
     out_dir.mkdir(parents=True, exist_ok=True)
 
     t0 = time.perf_counter()
     st = ad.read_h5ad("data/stephenson_2021_clean.h5ad")
     coarse_map = json.loads(Path("scripts/stephenson_coarse_identities.json").read_text())
 
-    meta = {"braidlet_version": bl.__version__, "seed": SEED}
-    if (out_dir / "fig1_donor_severity.csv").exists() and (
-        out_dir / "fig1_severity_slopes.csv"
-    ).exists():
+    meta = {"braidlet_version": bl.__version__, "seed": SEED, "force": force}
+    if (
+        not force
+        and (out_dir / "fig1_donor_severity.csv").exists()
+        and (out_dir / "fig1_severity_slopes.csv").exists()
+        and (out_dir / "fig1_severity_categorical.csv").exists()
+    ):
         print("[Fig 1] Using cached tables")
     else:
         meta.update(compute_fig1(st, out_dir))
@@ -675,7 +723,7 @@ def main() -> None:
     st_long.obs["patient_visit"] = (
         st_long.obs["patient_id"].astype(str) + "_" + st_long.obs["Collection_Day"].astype(str)
     )
-    if all(
+    if not force and all(
         (out_dir / f).exists()
         for f in (
             "fig2_paired_donors.csv",
@@ -689,7 +737,7 @@ def main() -> None:
         st_long, m2 = compute_fig2(st, out_dir)
         meta.update(m2)
 
-    coarse_split, m3 = compute_fig3_and_5a(st, coarse_map, out_dir)
+    coarse_split, m3 = compute_fig3_and_5a(st, coarse_map, out_dir, force=force)
     meta.update(m3)
     meta.update(compute_fig4(st, st_long, out_dir))
     meta.update(compute_fig5(st, coarse_split, coarse_map, out_dir))

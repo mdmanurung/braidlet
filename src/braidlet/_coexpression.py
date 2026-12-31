@@ -542,6 +542,22 @@ def _jackknife_pooled_batches(
             subj_arr = np.asarray(subj_b).astype(str)
             uniq_u = np.unique(subj_arr)
         need_refit = bool(mom_b.get("eb_shrink")) or bool(mom_b.get("adjust_depth"))
+        if len(uniq_u) == 2:
+            # Leaving one subject out of a 2-subject batch removes that batch from the pool
+            # (1 exchangeable batch-level LOO unit instead of silently skipping the batch).
+            denom = u_tot - u_b
+            if denom < 2.0:
+                continue
+            loo_cov = {ck: (cov_sum[ck] - u_b * est_b[ck]) / denom for ck in cov_keys}
+            loo_res = _cov_to_corr(loo_cov)
+            for k in keys:
+                val = loo_res[k][gs, hs]
+                ok = np.isfinite(val) & np.isfinite(refs[k])
+                diff = np.where(ok, val - refs[k], 0.0)
+                s1[k] += diff
+                s2[k] += diff * diff
+                cnt[k] += ok.astype(np.int64)
+            continue
         for su in uniq_u:
             keep = subj_arr != su
             if int(keep.sum()) < 2:

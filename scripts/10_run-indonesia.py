@@ -27,7 +27,11 @@ from scipy import sparse
 import braidlet as bl
 
 # Configuration ----------------------------------------------------------------
-INPUT_H5AD = Path("/tmp/braidlet_datasets/indonesia_pbmc.h5ad")
+INPUT_H5AD = (
+    Path("data/atlases/indonesia_pbmc.h5ad")
+    if Path("data/atlases/indonesia_pbmc.h5ad").exists()
+    else Path("/tmp/braidlet_datasets/indonesia_pbmc.h5ad")
+)
 OUT_DIR = Path("runs/indonesia_2026")
 SEED = 0
 N_PROG = 6
@@ -390,9 +394,7 @@ def _save_donor_coordinates(res: bl.Analysis, adata: ad.AnnData, out_path: Path)
         "malaria_pos",
     ]
     s_meta = (
-        adata.obs[meta_cols]
-        .drop_duplicates("donor_batch")
-        .rename(columns={"donor_batch": "donor"})
+        adata.obs[meta_cols].drop_duplicates("donor_batch").rename(columns={"donor_batch": "donor"})
     )
     df = res.donors.copy()
     # Add exact within-stratum centered composition & activity coordinates for coupling plots.
@@ -643,6 +645,12 @@ def run_unsupervised_and_curated(adata: ad.AnnData, out_dir: Path) -> dict:
     res_unsup.programmes.top_genes(n=20).to_csv(out_dir / "unsup_top20_genes.csv", index=False)
     res_unsup.profiles.to_csv(out_dir / "unsup_profiles.csv", index=False)
     res_unsup.coverage.to_csv(out_dir / "unsup_coverage.csv", index=False)
+    if res_unsup.batch_sensitivity is not None:
+        res_unsup.batch_sensitivity.to_csv(out_dir / "unsup_batch_sensitivity.csv", index=False)
+    (out_dir / "unsup_diagnostics.json").write_text(
+        json.dumps(res_unsup.diagnostics, indent=2, default=_json_default) + "\n",
+        encoding="utf-8",
+    )
     _save_donor_coordinates(res_unsup, adata, out_dir / "donor_coordinates_unsup.csv")
 
     # Save Bali Rural vs Urban baseline DE/DA + bridge from unsupervised run.
@@ -707,6 +715,8 @@ def run_unsupervised_and_curated(adata: ad.AnnData, out_dir: Path) -> dict:
     )
     res_cur.components.to_csv(out_dir / "components_curated_4strata.csv", index=False)
     res_cur.profiles.to_csv(out_dir / "curated_profiles.csv", index=False)
+    if res_cur.batch_sensitivity is not None:
+        res_cur.batch_sensitivity.to_csv(out_dir / "curated_batch_sensitivity.csv", index=False)
     _save_donor_coordinates(res_cur, adata, out_dir / "donor_coordinates_curated.csv")
 
     cur_names = list(adata.uns["curated"]["programmes"])
@@ -741,6 +751,15 @@ def run_unsupervised_and_curated(adata: ad.AnnData, out_dir: Path) -> dict:
             str(r["programme"]): round(float(r["reproducibility"]), 4)
             for _, r in res_unsup.programme_checks.iterrows()
         },
+        "crossfit_min_cosine": res_unsup.diagnostics.get("discovery", {}).get(
+            "crossfit_min_cosine"
+        ),
+        "crossfit_unreproduced": res_unsup.diagnostics.get("discovery", {}).get(
+            "crossfit_unreproduced"
+        ),
+        "batch_sensitivity_rows": (
+            int(len(res_unsup.batch_sensitivity)) if res_unsup.batch_sensitivity is not None else 0
+        ),
         "technical_flag": {
             str(r["programme"]): bool(r["technical_flag"])
             for _, r in res_unsup.programme_checks.iterrows()

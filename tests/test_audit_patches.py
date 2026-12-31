@@ -254,3 +254,51 @@ def test_coexpression_jackknife_refits_eb_and_depth_in_folds() -> None:
     assert np.all(np.isfinite(se_refit["r_A"])) and np.all(se_refit["r_A"] > 0.0)
     # Refitting EB + depth inside LOO folds must genuinely differ from holding them fixed
     assert not np.allclose(se_refit["r_A"], se_fixed["r_A"], rtol=1e-6)
+
+
+def test_coexpression_batch_pool_min_donors_2_jackknife_not_collapsed() -> None:
+    """_jackknife_pooled_batches handles 2-donor batches instead of skipping them."""
+    rng = np.random.default_rng(99)
+    rows, dons, ids, bats = [], [], [], []
+    d_idx = 0
+    # 10 batches of 2 donors + 1 batch of 3 donors (like 8-plex stratified communities)
+    for b_i in range(11):
+        n_d = 3 if b_i == 0 else 2
+        for _ in range(n_d):
+            d_id = f"D{d_idx:03d}"
+            d_idx += 1
+            # Independent donor-level biological variance per gene (clears 5% SNR floor, true r=0)
+            gene_eff = rng.normal(0.0, 0.5, size=8)
+            for k_name in ("K0", "K1"):
+                mu = 3.0 * np.exp(gene_eff)
+                cnt = rng.poisson(mu[None, :], size=(25, 8))
+                rows.append(cnt)
+                dons.extend([d_id] * 25)
+                ids.extend([k_name] * 25)
+                bats.extend([f"B{b_i:02d}"] * 25)
+
+    adata = ad.AnnData(
+        X=sparse.csr_matrix(np.vstack(rows)),
+        obs=pd.DataFrame(
+            {"donor": dons, "ident": ids, "batch": bats},
+            index=[f"c{i}" for i in range(len(dons))],
+        ),
+        var=pd.DataFrame(index=[f"G{i}" for i in range(8)]),
+    )
+    co = bl.coexpression(
+        adata,
+        [f"G{i}" for i in range(6)],
+        donor_key="donor",
+        identity_key="ident",
+        batch_key="batch",
+        batch_mode="pool",
+        min_donors=2,
+        adjust_depth=False,
+        n_permutations=0,
+        seed=0,
+    )
+    # Without the 2-donor batch LOO fix, only 3 donors contribute and SE collapses to ~0.003
+    assert co.pairs["r_A_se"].notna().all()
+    assert float(co.pairs["r_A_se"].median()) > 0.05
+    # Pure independent null genes must not explode in false positives
+    assert int((co.pairs["r_A_fdr"] < 0.05).sum()) == 0

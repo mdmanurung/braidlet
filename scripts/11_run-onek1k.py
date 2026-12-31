@@ -28,7 +28,11 @@ from scipy import stats as sps
 import braidlet as bl
 
 # Configuration ----------------------------------------------------------------
-INPUT_H5AD = Path("/tmp/braidlet_datasets/onek1k.h5ad")
+INPUT_H5AD = (
+    Path("data/atlases/onek1k.h5ad")
+    if Path("data/atlases/onek1k.h5ad").exists()
+    else Path("/tmp/braidlet_datasets/onek1k.h5ad")
+)
 DEFAULT_OUT = Path("runs/onek1k_2022")
 SEED = 0
 N_PERM_ANALYSE = 499
@@ -186,9 +190,7 @@ def load_clean_onek1k(h5ad_path: Path) -> tuple[ad.AnnData, dict]:
     log(f"Loaded raw shape {raw_ad.shape} in {load_sec:.1f}s")
 
     sub_raw = raw_ad.obs["predicted.celltype.l2"].astype(str)
-    excl_counts = {
-        k: int((sub_raw == k).sum()) for k in sorted(EXCLUDE_SUBTYPES)
-    }
+    excl_counts = {k: int((sub_raw == k).sum()) for k in sorted(EXCLUDE_SUBTYPES)}
     keep_mask = ~sub_raw.isin(EXCLUDE_SUBTYPES).to_numpy()
     adata = raw_ad[keep_mask].copy()
     del raw_ad
@@ -345,6 +347,8 @@ def run_atlas_analyse(adata: ad.AnnData, out_dir: Path) -> tuple[bl.Analysis, di
         n_genes=2000,
         baselines=True,
         n_permutations=N_PERM_ANALYSE,
+        store=True,
+        key_added="braidlet_sex",
         seed=SEED,
     )
     analyse_sec = time.perf_counter() - t0
@@ -375,10 +379,14 @@ def run_atlas_analyse(adata: ad.AnnData, out_dir: Path) -> tuple[bl.Analysis, di
     comp = res.components.merge(summ[meta_cols], on=["stratum", "programme"], how="left")
     if res.programme_checks is not None:
         chk_cols = [
-            c for c in ("programme", "explained", "depth_spearman") if c in res.programme_checks
+            c
+            for c in ("programme", "crossfit_min_cosine", "explained", "depth_spearman")
+            if c in res.programme_checks
         ]
         comp = comp.merge(res.programme_checks[chk_cols], on="programme", how="left")
         res.programme_checks.to_csv(out_dir / "programme_checks.csv", index=False)
+    if res.batch_sensitivity is not None:
+        res.batch_sensitivity.to_csv(out_dir / "batch_sensitivity.csv", index=False)
     comp.to_csv(out_dir / "components.csv", index=False)
 
     if res.programmes is not None:
@@ -501,6 +509,15 @@ def run_atlas_analyse(adata: ad.AnnData, out_dir: Path) -> tuple[bl.Analysis, di
         "sex_de_sig_hits": de_n_sig,
         "sex_de_sig_genes": de_n_genes_sig,
         "sex_da_clr_sig_hits": da_n_sig,
+        "discovery_crossfit_min_cosine": res.diagnostics.get("discovery", {}).get(
+            "crossfit_min_cosine"
+        ),
+        "discovery_crossfit_unreproduced": res.diagnostics.get("discovery", {}).get(
+            "crossfit_unreproduced"
+        ),
+        "batch_sensitivity_rows": (
+            int(len(res.batch_sensitivity)) if res.batch_sensitivity is not None else 0
+        ),
         "sex_summary": summ.to_dict(orient="records"),
     }
     return res, diag
@@ -530,9 +547,7 @@ def _annotate_aging_split(
     return df
 
 
-def run_continuous_aging(
-    adata: ad.AnnData, res: bl.Analysis, out_dir: Path
-) -> dict:
+def run_continuous_aging(adata: ad.AnnData, res: bl.Analysis, out_dir: Path) -> dict:
     """Analysis 2: Continuous human immune aging (age 19->97, n=981, sex + pool_number adjusted)."""
     t0 = time.perf_counter()
     log("Starting Analysis 2: Continuous immune aging (6 discovered + 6 curated, 28 vs 6)...")
@@ -540,8 +555,8 @@ def run_continuous_aging(
     gene_names = adata.var["feature_name"].astype(str).to_numpy()
     lib_sf, _ = bl.tl.library_size_factors(adata.X)
 
-    # (a) 6 discovered programmes scored per cell via res.programmes.score(...)
-    prog_scores = res.programmes.score(adata.X, gene_names, size_factors=lib_sf)
+    # (a) 6 discovered programmes using strictly out-of-fold cross-fit scores from bl.analyse
+    prog_scores = np.asarray(adata.obsm["braidlet_sex_scores"], dtype=np.float64)
     prog_names = [f"P{j + 1}" for j in range(prog_scores.shape[1])]
 
     # (b) 6 curated aging/immune signatures scored per cell
@@ -644,9 +659,7 @@ def run_continuous_aging(
     comp6_frames[1].drop(columns=["feature_set"]).to_csv(
         out_dir / "aging_composition_6.csv", index=False
     )
-    pd.concat(shift28_frames, ignore_index=True).to_csv(
-        out_dir / "aging_shift_28.csv", index=False
-    )
+    pd.concat(shift28_frames, ignore_index=True).to_csv(out_dir / "aging_shift_28.csv", index=False)
     pd.concat(shift6_frames, ignore_index=True).to_csv(out_dir / "aging_shift_6.csv", index=False)
     pd.concat(adj28_frames, ignore_index=True).to_csv(
         out_dir / "aging_adjusted_28.csv", index=False
@@ -725,8 +738,8 @@ def run_continuous_aging(
     ]
     for out_col, grp_col, grp_val, score_col in within_specs:
         sub_m = cell_df[cell_df[grp_col] == grp_val]
-        traj[out_col] = sub_m.groupby("donor_id", observed=True)[score_col].mean().reindex(
-            traj.index
+        traj[out_col] = (
+            sub_m.groupby("donor_id", observed=True)[score_col].mean().reindex(traj.index)
         )
 
     traj_out = traj.reset_index()
@@ -737,9 +750,8 @@ def run_continuous_aging(
         for c in traj_out.columns
         if c not in ("donor_id", "sex", "pool_number", "age_band", "age_decile")
     ]
-    dec_df = (
-        traj_out.groupby("age_decile", observed=True)[num_cols]
-        .agg(["count", "mean", "median"])
+    dec_df = traj_out.groupby("age_decile", observed=True)[num_cols].agg(
+        ["count", "mean", "median"]
     )
     dec_df.columns = [f"{a}_{b}" for a, b in dec_df.columns]
     dec_df = dec_df.reset_index()

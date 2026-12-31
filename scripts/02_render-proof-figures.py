@@ -83,11 +83,11 @@ SEED = 0
 PAL_MECH = {
     "Total": "#1A1A1A",
     "Composition": "#0072B2",
-    "PIE (Compositional)": "#0072B2",
+    "Indirect (comp.)": "#0072B2",
     "Activity": "#E69F00",
-    "PNDE (Direct)": "#E69F00",
+    "Direct (ref. comp.)": "#E69F00",
     "Interaction": "#009E73",
-    "INT_med (Synergy)": "#009E73",
+    "Interaction shift": "#009E73",
     "Pairing Δ": "#D55E00",
 }
 
@@ -545,14 +545,14 @@ def render_fig2(tbl_dir: Path, out_dir: Path) -> None:
     )
     p_b = _tag(p_b, "b")
 
-    # Panel c: Paired LMM VanderWeele decomposition (P1 & P3) with explicit numeric offsets.
+    # Panel c: Paired LMM Kitagawa-Oaxaca decomposition (P1 & P3) with explicit numeric offsets.
     prog_ord = ["P3: Cytotoxic", "P1: Type I IFN"]
     prog_idx = {k: float(i) for i, k in enumerate(prog_ord)}
     term_off_2 = {
         "Total": 0.27,
-        "PNDE (Direct)": 0.09,
-        "PIE (Compositional)": -0.09,
-        "INT_med (Synergy)": -0.27,
+        "Direct (ref. comp.)": 0.09,
+        "Indirect (comp.)": -0.09,
+        "Interaction shift": -0.27,
     }
     vw_rows = []
     for p in ("P3", "P1"):
@@ -560,9 +560,9 @@ def render_fig2(tbl_dir: Path, out_dir: Path) -> None:
         plbl = "P1: Type I IFN" if p == "P1" else "P3: Cytotoxic"
         for col, term in (
             ("total", "Total"),
-            ("pnde", "PNDE (Direct)"),
-            ("pie", "PIE (Compositional)"),
-            ("int_med", "INT_med (Synergy)"),
+            ("direct_ref", "Direct (ref. comp.)"),
+            ("indirect_ref", "Indirect (comp.)"),
+            ("interaction_shift", "Interaction shift"),
         ):
             pv = float(r[f"{col}_p"])
             est = float(r[col])
@@ -584,7 +584,7 @@ def render_fig2(tbl_dir: Path, out_dir: Path) -> None:
     vdf = pd.DataFrame(vw_rows)
     vdf["term"] = pd.Categorical(
         vdf["term"],
-        categories=["Total", "PNDE (Direct)", "PIE (Compositional)", "INT_med (Synergy)"],
+        categories=["Total", "Direct (ref. comp.)", "Indirect (comp.)", "Interaction shift"],
         ordered=True,
     )
     p_c = (
@@ -612,23 +612,23 @@ def render_fig2(tbl_dir: Path, out_dir: Path) -> None:
         + scale_colour_manual(
             values={
                 "Total": "#1A1A1A",
-                "PNDE (Direct)": "#E69F00",
-                "PIE (Compositional)": "#0072B2",
-                "INT_med (Synergy)": "#009E73",
+                "Direct (ref. comp.)": "#E69F00",
+                "Indirect (comp.)": "#0072B2",
+                "Interaction shift": "#009E73",
             }
         )
         + scale_shape_manual(
             values={
                 "Total": "D",
-                "PNDE (Direct)": "s",
-                "PIE (Compositional)": "o",
-                "INT_med (Synergy)": "^",
+                "Direct (ref. comp.)": "s",
+                "Indirect (comp.)": "o",
+                "Interaction shift": "^",
             }
         )
         + labs(
             x="",
             y="Paired LMM shift, D28 − D0 (95% jackknife CI)",
-            title="braidlet paired LMM VanderWeele split",
+            title="braidlet paired LMM Kitagawa-Oaxaca split",
             colour="",
             shape="",
         )
@@ -1387,23 +1387,23 @@ def render_fig5(tbl_dir: Path, out_dir: Path) -> None:
     )
     p_c = _tag(p_c, "c")
 
-    # Panel d: Fine 42-subtype VanderWeele split (Covid - Healthy, n = 113) with explicit offsets.
+    # Panel d: Fine 42-subtype Kitagawa-Oaxaca split (Covid - Healthy, n = 113) with explicit offsets.
     sig_ord_5 = ["Cytotoxic", "Plasmablast", "Myeloid alarmin", "ISG / IFN"]
     sig_idx_5 = {s: float(i) for i, s in enumerate(sig_ord_5)}
     term_off_5 = {
         "Total": 0.27,
-        "PNDE (Direct)": 0.09,
-        "PIE (Compositional)": -0.09,
-        "INT_med (Synergy)": -0.27,
+        "Direct (ref. comp.)": 0.09,
+        "Indirect (comp.)": -0.09,
+        "Interaction shift": -0.27,
     }
     vw_rows = []
     for _, r in f42.iterrows():
         sig_lbl = SIG_LABELS.get(str(r["programme"]), str(r["programme"]))
         for col, term in (
             ("total", "Total"),
-            ("pnde", "PNDE (Direct)"),
-            ("pie", "PIE (Compositional)"),
-            ("int_med", "INT_med (Synergy)"),
+            ("direct_ref", "Direct (ref. comp.)"),
+            ("indirect_ref", "Indirect (comp.)"),
+            ("interaction_shift", "Interaction shift"),
         ):
             fdr_v = float(r[f"{col}_fdr"])
             hi_v = float(r[f"{col}_high"])
@@ -1418,14 +1418,14 @@ def render_fig5(tbl_dir: Path, out_dir: Path) -> None:
                     "lbl_y": hi_v + 0.015,
                     "fdr": fdr_v,
                     "fdr_lbl": f"FDR={_fmt_p(fdr_v)}"
-                    if (term in ("PNDE (Direct)", "PIE (Compositional)") and fdr_v < 0.05)
+                    if (term in ("Direct (ref. comp.)", "Indirect (comp.)") and fdr_v < 0.05)
                     else "",
                 }
             )
     vdf = pd.DataFrame(vw_rows)
     vdf["term"] = pd.Categorical(
         vdf["term"],
-        categories=["Total", "PNDE (Direct)", "PIE (Compositional)", "INT_med (Synergy)"],
+        categories=["Total", "Direct (ref. comp.)", "Indirect (comp.)", "Interaction shift"],
         ordered=True,
     )
     p_d = (
@@ -1447,23 +1447,23 @@ def render_fig5(tbl_dir: Path, out_dir: Path) -> None:
         + scale_colour_manual(
             values={
                 "Total": "#1A1A1A",
-                "PNDE (Direct)": "#E69F00",
-                "PIE (Compositional)": "#0072B2",
-                "INT_med (Synergy)": "#009E73",
+                "Direct (ref. comp.)": "#E69F00",
+                "Indirect (comp.)": "#0072B2",
+                "Interaction shift": "#009E73",
             }
         )
         + scale_shape_manual(
             values={
                 "Total": "D",
-                "PNDE (Direct)": "s",
-                "PIE (Compositional)": "o",
-                "INT_med (Synergy)": "^",
+                "Direct (ref. comp.)": "s",
+                "Indirect (comp.)": "o",
+                "Interaction shift": "^",
             }
         )
         + labs(
             x="",
             y="Covid − Healthy shift on 42 subtypes (95% CI)",
-            title="Fine 42-subtype VanderWeele split (EB)",
+            title="Fine 42-subtype Kitagawa-Oaxaca split",
             colour="",
             shape="",
         )

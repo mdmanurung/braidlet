@@ -36,7 +36,11 @@ from braidlet.uncertainty import _build_perm_blocks, _draw_permutation
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-DATA_PATH = Path("/tmp/braidlet_datasets/perez_sle.h5ad")
+DATA_PATH = (
+    Path("data/atlases/perez_sle.h5ad")
+    if Path("data/atlases/perez_sle.h5ad").exists()
+    else Path("/tmp/braidlet_datasets/perez_sle.h5ad")
+)
 OUT_DIR = Path("runs/perez_sle_2022")
 SEED = 0
 N_PERM_UNSUP = 499
@@ -159,9 +163,7 @@ GRN_MODULES: dict[str, list[str]] = {
     "AP1_NFKB": ["FOS", "JUNB", "JUN", "NFKBIA", "TNFAIP3"],
 }
 GRN_45: list[str] = [g for genes in GRN_MODULES.values() for g in genes]
-GENE_TO_MODULE: dict[str, str] = {
-    g: mod for mod, genes in GRN_MODULES.items() for g in genes
-}
+GENE_TO_MODULE: dict[str, str] = {g: mod for mod, genes in GRN_MODULES.items() for g in genes}
 
 
 def _peak_rss_gb() -> float:
@@ -181,9 +183,7 @@ def _json_default(obj):
     raise TypeError(f"Not JSON serializable: {type(obj).__name__}")
 
 
-def _add_t_ci(
-    df: pd.DataFrame, cols: tuple[str, ...], dof: float
-) -> pd.DataFrame:
+def _add_t_ci(df: pd.DataFrame, cols: tuple[str, ...], dof: float) -> pd.DataFrame:
     out = df.copy()
     t_crit = float(sps.t.ppf(0.975, max(dof, 1.0)))
     for col in cols:
@@ -264,8 +264,10 @@ def load_perez_sle() -> tuple[ad.AnnData, dict]:
     # Build clean 22 fine PBMC subtypes: ct_cov where non-null else author_cell_type,
     # unifying B_plasma + PB -> PB.
     ct_nonnull = obs_clean["ct_cov"].notna()
-    fine = obs_clean["ct_cov"].astype("object").where(
-        ct_nonnull, obs_clean["author_cell_type"].astype("object")
+    fine = (
+        obs_clean["ct_cov"]
+        .astype("object")
+        .where(ct_nonnull, obs_clean["author_cell_type"].astype("object"))
     )
     fine = fine.replace({"B_plasma": "PB"}).astype(str)
     unknown_fine = set(fine.unique()) - set(COARSE_MAP)
@@ -550,7 +552,9 @@ def run_analysis1_unsup_and_curated(
         tg_lookup, on="programme", how="left", validate="m:1"
     )
     unsup_split = _add_t_ci(
-        unsup_split, ("total", "composition", "activity", "pnde", "pie", "int_med"), dof_unsup
+        unsup_split,
+        ("total", "composition", "activity", "direct_ref", "indirect_ref", "interaction_shift"),
+        dof_unsup,
     )
     unsup_split.to_csv(out_dir / "sle_vs_normal_contrast_split.csv", index=False)
     res_unsup.contrast.composition.to_csv(
@@ -577,9 +581,7 @@ def run_analysis1_unsup_and_curated(
     t1 = time.perf_counter()
     gene_names = adata.var["feature_name"].astype(str).to_numpy()
     cur_scores, cur_names = bl.tl.score_gene_sets(adata.X, gene_names, CURATED_SIGS)
-    adata.obsm["curated_sigs"] = pd.DataFrame(
-        cur_scores, index=adata.obs_names, columns=cur_names
-    )
+    adata.obsm["curated_sigs"] = pd.DataFrame(cur_scores, index=adata.obs_names, columns=cur_names)
 
     res_cur_fine = bl.analyse(
         adata,
@@ -642,9 +644,25 @@ def run_analysis1_unsup_and_curated(
         n_permutations=N_PERM_CURATED,
         seed=SEED,
     )
+    c_cur_coarse_ctcov = bl.contrast(
+        cur_scores[ct_mask],
+        s_ct["sample_uuid"].to_numpy(),
+        s_ct["author_cell_type_clean"].to_numpy(),
+        s_ct_meta["disease"],
+        subjects=s_ct_meta["donor_id"],
+        covariates=s_ct_meta[["sex", "self_reported_ethnicity", "age", "cohort_primary"]],
+        names=cur_names,
+        contrast_groups=("normal", "systemic lupus erythematosus"),
+        n_permutations=N_PERM_CURATED,
+        seed=SEED,
+    )
 
     res_cur_fine.components.to_csv(out_dir / "curated_components_fine22.csv", index=False)
     res_cur_coarse.components.to_csv(out_dir / "curated_components_coarse10.csv", index=False)
+    if res_cur_fine.batch_sensitivity is not None:
+        res_cur_fine.batch_sensitivity.to_csv(
+            out_dir / "curated_batch_sensitivity_fine22.csv", index=False
+        )
     res_cur_fine.contrast.shift.to_csv(
         out_dir / "curated_sle_vs_normal_shift_fine22.csv", index=False
     )
@@ -653,31 +671,56 @@ def run_analysis1_unsup_and_curated(
     dof_cur_coarse = float(res_cur_coarse.contrast.diagnostics["n_subjects"] - 1)
     dof_cur_ct = float(c_cur_ctcov.diagnostics["n_subjects"] - 1)
 
-    sp_fine = _add_t_ci(
-        res_cur_fine.contrast.split,
-        ("total", "composition", "activity", "pnde", "pie", "int_med"),
-        dof_cur_fine,
+    split_terms = (
+        "total",
+        "composition",
+        "activity",
+        "direct_ref",
+        "indirect_ref",
+        "interaction_shift",
     )
+    sp_fine = _add_t_ci(res_cur_fine.contrast.split, split_terms, dof_cur_fine)
     sp_fine["panel"] = np.where(
         sp_fine["resolution"] == "identity", "fine22_all274", "coarse10_nested_all274"
     )
-    sp_coarse = _add_t_ci(
-        res_cur_coarse.contrast.split,
-        ("total", "composition", "activity", "pnde", "pie", "int_med"),
-        dof_cur_coarse,
-    )
+    sp_coarse = _add_t_ci(res_cur_coarse.contrast.split, split_terms, dof_cur_coarse)
     sp_coarse["panel"] = "author_coarse10_all274"
     sp_ct = _add_t_ci(
         c_cur_ctcov.split[c_cur_ctcov.split["resolution"] == "identity"],
-        ("total", "composition", "activity", "pnde", "pie", "int_med"),
+        split_terms,
         dof_cur_ct,
     )
     sp_ct["panel"] = "fine22_ctcov267_sensitivity"
+    sp_coarse_ct = _add_t_ci(
+        c_cur_coarse_ctcov.split[c_cur_coarse_ctcov.split["resolution"] == "identity"],
+        split_terms,
+        dof_cur_ct,
+    )
+    sp_coarse_ct["panel"] = "author_coarse10_ctcov267_matched"
 
-    cur_split_all = pd.concat([sp_fine, sp_coarse, sp_ct], ignore_index=True)
+    cur_split_all = pd.concat([sp_fine, sp_coarse, sp_ct, sp_coarse_ct], ignore_index=True)
     cur_split_all.to_csv(out_dir / "curated_sle_vs_normal_split.csv", index=False)
 
     timings["curated_analyse_seconds"] = round(time.perf_counter() - t1, 2)
+    matched_cols = [
+        "programme",
+        "total",
+        "total_fdr",
+        "direct_ref",
+        "direct_ref_fdr",
+        "indirect_ref",
+        "indirect_ref_fdr",
+        "interaction_shift",
+        "interaction_shift_fdr",
+        "composition_share",
+        "interaction_share",
+        "bulk_shift",
+        "pairing_cov_shift",
+    ]
+    timings["curated_ctcov267_matched"] = {
+        "fine22": sp_ct[matched_cols].to_dict(orient="records"),
+        "coarse10": sp_coarse_ct[matched_cols].to_dict(orient="records"),
+    }
     print(
         f"[1b Curated] Done in {timings['curated_analyse_seconds']:.1f}s "
         f"(fine22 + coarse10 + ctcov267 sensitivity; peak RSS={_peak_rss_gb():.2f} GB)",
@@ -716,9 +759,9 @@ def _extract_coupling_coords(
         .to_numpy(float)
     )
     # Apply the exact same within-stratum EB shrinkage used by estimate(..., eb_shrink=True).
-    from braidlet.analysis import _eb_shrink_stratum
+    from braidlet._core import eb_shrink_stratum_moments
 
-    p_eb, m_eb, v_eb, fc_eb, _ = _eb_shrink_stratum(
+    p_eb, m_eb, v_eb, fc_eb, _ = eb_shrink_stratum_moments(
         n_mat, m_mat[:, :, None], v_mat[:, :, None], min_cells=2
     )
     subjs = sample_to_donor.reindex(d_ids).astype(str).to_numpy()
@@ -873,9 +916,7 @@ def run_analysis2_perez_coupling(
         "Naive_CD4_T_act_component",
     ]
     donor_avg = tbl.groupby("donor_id", observed=True)[num_cols].mean()
-    donor_ctcov = (
-        tbl.groupby("donor_id", observed=True)["has_ct_cov_subtypes"].all()
-    )
+    donor_ctcov = tbl.groupby("donor_id", observed=True)["has_ct_cov_subtypes"].all()
     donor_avg["has_ct_cov_subtypes"] = donor_ctcov
 
     def _corr_pair(df_in: pd.DataFrame, x_col: str, y_col: str) -> dict:
@@ -1102,7 +1143,7 @@ def run_analysis3_flare_and_ancestry(
         dof = float(c_res.diagnostics["n_subjects"] - 1)
         sp = _add_t_ci(
             c_res.split,
-            ("total", "composition", "activity", "pnde", "pie", "int_med"),
+            ("total", "composition", "activity", "direct_ref", "indirect_ref", "interaction_shift"),
             dof,
         )
         sp.insert(0, "analysis", tag)
@@ -1182,7 +1223,7 @@ def run_analysis3_flare_and_ancestry(
     dof_anc = float(c_anc_fine.diagnostics["n_subjects"] - 1)
     sp_anc_f = _add_t_ci(
         c_anc_fine.split,
-        ("total", "composition", "activity", "pnde", "pie", "int_med"),
+        ("total", "composition", "activity", "direct_ref", "indirect_ref", "interaction_shift"),
         dof_anc,
     )
     sp_anc_f.insert(
@@ -1192,7 +1233,7 @@ def run_analysis3_flare_and_ancestry(
     )
     sp_anc_c = _add_t_ci(
         c_anc_coarse.split,
-        ("total", "composition", "activity", "pnde", "pie", "int_med"),
+        ("total", "composition", "activity", "direct_ref", "indirect_ref", "interaction_shift"),
         dof_anc,
     )
     sp_anc_c.insert(0, "panel", "author_coarse10")
@@ -1286,9 +1327,7 @@ def run_analysis4_grn(adata: ad.AnnData, out_dir: Path) -> dict:
     # Focused table of cross-compartment ISG <-> T4_naive (CCR7, LEF1, TCF7, SELL, IL7R, MAL) edges.
     isg_set = set(GRN_MODULES["ISG"])
     naive_set = {"CCR7", "LEF1", "TCF7", "SELL", "IL7R", "MAL"}
-    is_cross = (
-        pairs["feature_a"].isin(isg_set) & pairs["feature_b"].isin(naive_set)
-    ) | (
+    is_cross = (pairs["feature_a"].isin(isg_set) & pairs["feature_b"].isin(naive_set)) | (
         pairs["feature_b"].isin(isg_set) & pairs["feature_a"].isin(naive_set)
     )
     cross_pool = pairs[is_cross].copy()
@@ -1389,7 +1428,11 @@ def run_ctcov267_unsup_and_de(
     )
     dof = float(c_ct.diagnostics["n_subjects"] - 1)
     sp = c_ct.split.merge(tg_lookup, on="programme", how="left", validate="m:1")
-    sp = _add_t_ci(sp, ("total", "composition", "activity", "pnde", "pie", "int_med"), dof)
+    sp = _add_t_ci(
+        sp,
+        ("total", "composition", "activity", "direct_ref", "indirect_ref", "interaction_shift"),
+        dof,
+    )
     sp.to_csv(out_dir / "sle_vs_normal_contrast_split_fine22_ctcov267.csv", index=False)
     c_ct.composition.to_csv(
         out_dir / "sle_vs_normal_contrast_composition_fine22_ctcov267.csv", index=False
@@ -1449,14 +1492,16 @@ def run_ctcov267_unsup_and_de(
                 "programme",
                 "total",
                 "total_fdr",
-                "pnde",
-                "pnde_fdr",
-                "pie",
-                "pie_fdr",
-                "int_med",
-                "int_med_fdr",
+                "direct_ref",
+                "direct_ref_fdr",
+                "indirect_ref",
+                "indirect_ref_fdr",
+                "interaction_shift",
+                "interaction_shift_fdr",
                 "composition_share",
-                "synergy_share",
+                "interaction_share",
+                "bulk_shift",
+                "pairing_cov_shift",
                 "resolution_shift",
                 "resolution_flag",
             ]
@@ -1489,9 +1534,7 @@ def main() -> None:
         unsup_names = [f"P{j + 1}" for j in range(unsup_scores.shape[1])]
         bridge_df = pd.read_csv(OUT_DIR / "sle_vs_normal_bridge_summary.csv")
         tg_lookup = bridge_df[["programme", "top_genes"]].drop_duplicates("programme")
-        ct267_info = run_ctcov267_unsup_and_de(
-            adata, unsup_scores, unsup_names, tg_lookup, OUT_DIR
-        )
+        ct267_info = run_ctcov267_unsup_and_de(adata, unsup_scores, unsup_names, tg_lookup, OUT_DIR)
         summ_path = OUT_DIR / "summary.json"
         summary = json.loads(summ_path.read_text(encoding="utf-8"))
         summary["ctcov267_fine22_unsup_and_de"] = ct267_info
@@ -1522,9 +1565,7 @@ def main() -> None:
         OUT_DIR,
     )
 
-    coupling_info = run_analysis2_perez_coupling(
-        adata, res_unsup, res_cur_fine, prog_map, OUT_DIR
-    )
+    coupling_info = run_analysis2_perez_coupling(adata, res_unsup, res_cur_fine, prog_map, OUT_DIR)
     a3_info = run_analysis3_flare_and_ancestry(adata, unsup_names, cur_names, OUT_DIR)
     a4_info = run_analysis4_grn(adata, OUT_DIR)
 
@@ -1546,21 +1587,21 @@ def main() -> None:
             "delta_perm_p",
         ]
     ].to_dict(orient="records")
-    unsup_split_id = res_unsup.contrast.split[
-        res_unsup.contrast.split["resolution"] == "identity"
-    ][
+    unsup_split_id = res_unsup.contrast.split[res_unsup.contrast.split["resolution"] == "identity"][
         [
             "programme",
             "total",
             "total_fdr",
-            "pnde",
-            "pnde_fdr",
-            "pie",
-            "pie_fdr",
-            "int_med",
-            "int_med_fdr",
+            "direct_ref",
+            "direct_ref_fdr",
+            "indirect_ref",
+            "indirect_ref_fdr",
+            "interaction_shift",
+            "interaction_shift_fdr",
             "composition_share",
-            "synergy_share",
+            "interaction_share",
+            "bulk_shift",
+            "pairing_cov_shift",
             "resolution_shift",
             "resolution_flag",
         ]
@@ -1576,7 +1617,8 @@ def main() -> None:
         "load": load_info,
         "timings": {
             "load_seconds": load_info["load_seconds"],
-            **t1_info,
+            "unsup_analyse_seconds": t1_info["unsup_analyse_seconds"],
+            "curated_analyse_seconds": t1_info["curated_analyse_seconds"],
             "coupling_seconds": coupling_info["runtime_seconds"],
             "flare_ancestry_seconds": a3_info["runtime_seconds"],
             "grn_pool_seconds": a4_info["pool_seconds"],
@@ -1596,6 +1638,17 @@ def main() -> None:
                 int((res_unsup.da["clr_fdr"] < 0.05).sum()) if res_unsup.da is not None else 0
             ),
             "identified_programmes": prog_map,
+            "crossfit_min_cosine": res_unsup.diagnostics.get("discovery", {}).get(
+                "crossfit_min_cosine"
+            ),
+            "crossfit_unreproduced": res_unsup.diagnostics.get("discovery", {}).get(
+                "crossfit_unreproduced"
+            ),
+            "batch_sensitivity_rows": (
+                int(len(res_unsup.batch_sensitivity))
+                if res_unsup.batch_sensitivity is not None
+                else 0
+            ),
             "programme_checks": (
                 res_unsup.programme_checks.to_dict(orient="records")
                 if res_unsup.programme_checks is not None
@@ -1612,14 +1665,16 @@ def main() -> None:
                 "programme",
                 "total",
                 "total_fdr",
-                "pnde",
-                "pnde_fdr",
-                "pie",
-                "pie_fdr",
-                "int_med",
-                "int_med_fdr",
+                "direct_ref",
+                "direct_ref_fdr",
+                "indirect_ref",
+                "indirect_ref_fdr",
+                "interaction_shift",
+                "interaction_shift_fdr",
                 "composition_share",
-                "synergy_share",
+                "interaction_share",
+                "bulk_shift",
+                "pairing_cov_shift",
                 "resolution_shift",
                 "resolution_flag",
             ]
@@ -1629,16 +1684,19 @@ def main() -> None:
                 "programme",
                 "total",
                 "total_fdr",
-                "pnde",
-                "pnde_fdr",
-                "pie",
-                "pie_fdr",
-                "int_med",
-                "int_med_fdr",
+                "direct_ref",
+                "direct_ref_fdr",
+                "indirect_ref",
+                "indirect_ref_fdr",
+                "interaction_shift",
+                "interaction_shift_fdr",
                 "composition_share",
-                "synergy_share",
+                "interaction_share",
+                "bulk_shift",
+                "pairing_cov_shift",
             ]
         ].to_dict(orient="records"),
+        "curated_sle_vs_normal_ctcov267_matched": t1_info["curated_ctcov267_matched"],
         "perez_coupling_claim": coupling_info,
         "flare_and_ancestry": a3_info,
         "grn_45": a4_info,
