@@ -28,3 +28,10 @@ div.math {
 .navbar-brand img {
   max-height: 44px;
 }
+
+.bd-article figure img,
+.cell_output img {
+  background: #ffffff;
+  border-radius: 6px;
+  padding: 4px;
+}
