@@ -154,101 +154,76 @@ def test_top_eigh_fft_size_factors_backed_moments_and_normalisation(tmp_path):
             seed=0,
         )
         assert mom_b.counts.sum() == adata.shape[0]
-        de_b = bl.pseudobulk_de(
-            backed, "donor", "identity", group_key="stratum", min_counts=1, min_donors=3
+        m_b = bl.fit(
+            backed,
+            "donor",
+            "identity",
+            scores_obsm="true_scores",
+            feature_names=("P1", "P2"),
         )
-        assert len(de_b) > 0
+        assert m_b.n_donors == 12
     finally:
         backed.file.close()
 
 
 def test_programmes_save_load_obsm_gmt_library_and_backed_scran(tmp_path):
     adata = bl.simulate("two_group", n_donors=24, cells_per_donor=60, seed=5)
-    d_uniq = sorted(adata.obs["donor"].astype(str).unique())
-    subj_map = {d: f"S{i // 2:02d}" for i, d in enumerate(d_uniq)}
-    adata.obs["subject"] = adata.obs["donor"].astype(str).map(subj_map)
     adata.var["symbol"] = adata.var_names.astype(str)
 
-    res = bl.analyse(
-        adata,
-        donor_key="donor",
-        stratum_key="stratum",
-        identity_key="identity",
-        subject_key="subject",
-        gene_symbol_col="symbol",
+    found = discover_programmes(
+        adata.X,
+        adata.var["symbol"].to_numpy(),
+        adata.obs["donor"].astype(str).to_numpy(),
+        adata.obs["identity"].astype(str).to_numpy(),
         size_factors="library",
         n_programmes=2,
         species="none",
-        n_permutations=19,
         seed=5,
     )
-    assert res.diagnostics["clustered_jackknife"] is True
-    assert res.programmes is not None
-    out_dir = tmp_path / "run_out"
-    res.write(out_dir)
-    assert (out_dir / "programmes.npz").exists()
-
-    loaded = bl.DonorProgrammes.load(out_dir / "programmes.npz")
-    s1 = res.programmes.score(adata.X, adata.var_names)
-    s2 = loaded.score(adata.X, adata.var_names)
+    prog_path = tmp_path / "programmes.npz"
+    found.programmes.save(prog_path)
+    loaded = bl.DonorProgrammes.load(prog_path)
+    s1 = found.programmes.score(adata.X, adata.var["symbol"].to_numpy())
+    s2 = loaded.score(adata.X, adata.var["symbol"].to_numpy())
     np.testing.assert_allclose(s1, s2, rtol=1e-12, atol=1e-12)
 
     adata.obsm["ext_scores"] = s1
-    res_ext = bl.analyse(
-        adata,
-        donor_key="donor",
-        stratum_key="stratum",
-        identity_key="identity",
-        scores_obsm="ext_scores",
-        n_permutations=19,
-        seed=5,
-    )
-    assert res_ext.diagnostics["discovery"]["mode"] == "external_obsm"
+    m_ext = bl.fit(adata, "donor", "identity", scores_obsm="ext_scores")
+    assert len(m_ext.feature_names) == 2
 
     gmt = tmp_path / "sets.gmt"
     gnames = adata.var_names.astype(str).tolist()
     gmt.write_text("SET1\tdesc\t" + "\t".join(gnames[:10]) + "\n", encoding="utf-8")
-    res_gmt = bl.analyse(
-        adata,
-        donor_key="donor",
-        stratum_key="stratum",
-        identity_key="identity",
-        gene_sets=gmt,
-        n_permutations=19,
-        seed=5,
-    )
-    assert res_gmt.diagnostics["discovery"]["mode"] == "gene_sets"
-    assert list(res_gmt.components["programme"].unique()) == ["SET1"]
+    m_gmt = bl.fit(adata, "donor", "identity", gene_sets=gmt)
+    assert m_gmt.feature_names == ("SET1",)
 
     h5_path = tmp_path / "backed.h5ad"
     adata.write_h5ad(h5_path)
     backed = ad.read_h5ad(h5_path, backed="r")
     try:
-        res_lib = bl.analyse(
+        m_lib = bl.fit(
             backed,
-            donor_key="donor",
-            stratum_key="stratum",
-            identity_key="identity",
+            "donor",
+            "identity",
             size_factors="library",
-            n_programmes=1,
+            programmes=1,
             species="none",
-            n_permutations=19,
             seed=5,
         )
-        assert np.isfinite(res_lib.components["observed"]).all()
+        v_lib = m_lib.variance(n_permutations=19, max_exact_loo=0, n_delete_d_folds=0, seed=5)
+        assert np.isfinite(v_lib["observed"]).all()
 
-        res_scran = bl.analyse(
+        m_scran = bl.fit(
             backed,
-            donor_key="donor",
-            identity_key="identity",
+            "donor",
+            "identity",
             size_factors="scran",
-            n_programmes=2,
-            n_genes=60,
-            n_permutations=19,
+            programmes=2,
+            n_genes_screen=60,
             seed=9,
         )
-        assert res_scran.diagnostics["status"] == "ok"
-        assert res_scran.diagnostics["discovery"]["normalisation"] == "scran"
-        assert len(res_scran.components) == 2
+        v_scr = m_scran.variance(n_permutations=19, max_exact_loo=0, n_delete_d_folds=0, seed=9)
+        assert len(v_scr) == 2
+        assert np.isfinite(v_scr["observed"]).all()
     finally:
         backed.file.close()

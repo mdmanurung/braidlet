@@ -62,17 +62,17 @@ ensuring unbiasedness under the prior and PSD non-negativity even at heavy shrin
 
 ## 3. All-component jackknife & subject-clustered permutation test
 
-{func}`~braidlet.tl.jackknife` computes exact leave-one-donor-out estimates for
-`(observed, composition, activity, interaction, delta)` in $O(D K^2 J)$ for equal weights (or
-leave-one-subject-out when `subjects` contains repeated visits, refitting within-stratum EB
-hyperparameters inside every fold when `eb_shrink=True`), shifting $m \leftarrow m - m_{0,0}$
-prior to quadratic products for numerical stability, and uses Student $t_{U-1, 0.975}$ critical
-values for all component and share 95% CIs.
+{meth}`~braidlet.Braidlet.variance` computes exact leave-one-donor-out (or delete-$d$ for $U > 100$)
+estimates for `(observed, composition, activity, interaction, delta)` refitting within-stratum
+TLN and Tree-BP posteriors inside every fold, shifting $m \leftarrow m - m_{0,0}$ prior to
+quadratic products for numerical stability, and uses Student $t_{U-1, 0.975}$ critical values
+for all component and share 95% CIs.
 
-{func}`~braidlet.tl.pairing_permutation_test` permutes $(p_d, \Sigma_d)$ against $(m_d, T_d)$
-within `batch_key` blocks (or whole subjects stratified by `(batch, visit_count)` under
-repeated measures) and tests $|\Delta - \bar{\Delta}_{\text{perm}}|$ against the exact
-finite-$U$ expectation $-I/(U - 1)$.
+The built-in batch/subject-blocked permutation test inside {meth}`~braidlet.Braidlet.variance`
+permutes $(\hat\pi_s, \hat V_{\pi,s})$ against $(\hat\mu_s, \hat V_{\mu,s})$ within
+`batch_key` blocks (or whole subjects stratified by `(batch, visit_count)` under repeated
+measures) and tests $|\Delta - \bar{\Delta}_{\text{perm}}|$ against the exact finite-$U$
+expectation $-I/(U - 1)$ (returning `NaN` when zero exchangeable blocks exist).
 
 ## 4. DerSimonian–Laird WLS, 1-RE Woodbury GLS & wild-cluster bootstrap
 
@@ -123,42 +123,59 @@ $\beta_{q,k} = (\beta_{p,k} - q_k \sum_{\ell \in \mathcal{E}_j} \beta_{p,\ell}) 
 $\partial \bar{Y}_j / \partial z = \sum_{k \in \mathcal{E}_j} (\beta_{q,k} \bar{m}_{kj} + q_k \beta_{m,kj})$
 identically without zero-filling.
 
-## 5. Within-stratum Empirical-Bayes shrinkage (`eb_shrink=True`)
+## 5. Exact bottom-up branch telescoping (`m.telescoping()`)
 
-Within stratum $s$, Dirichlet–Multinomial posterior proportions
-$\hat{\pi}_{dk} = (n_{dk} + \hat{\alpha}_{sk}) / (N_d + \sum_\ell \hat{\alpha}_{s\ell})$ and
-vectorized Gaussian–Gaussian EB BLUP means
-$\hat{m}^{\text{EB}}_{dkj} = \hat{\mu}_{skj} + \gamma_{dkj}(m_{dkj} - \hat{\mu}_{skj})$ with
-exact posterior variance $\hat{v}^{\text{post}}_{dkj} = (1 - \gamma_{dkj})\hat{\tau}_{skj}^2$
-($\hat{v}^{\text{post}} = \hat{\tau}^2$ when $n_{dk} = 0$, $\gamma v_{\text{within}}$ when
-$n_{dk} \ge 1$) pair with `posterior=True` in `decompose()` to retain 100% of donors with zero
-cross-stratum leakage.
-
-## 6. Polarized bilinear co-variation (`bl.coexpression`)
-
-Polarising the exact finite-sample variance identity to any feature pair $(g, h)$ (after
-optional donor-level linear + quadratic within-identity log-library depth residualization on
-raw counts) via $\operatorname{Cov}(X, Z) = \tfrac{1}{4}(\operatorname{Var}(X + Z) - \operatorname{Var}(X - Z))$
-yields:
+For any interior parent node $P$ resolved to frontier children $c \in \text{ch}(P)$ with
+conditional proportions $p_{c \mid P, g} = q_{g, c} / q_{g, P}$ ($\sum_c p_{c \mid P, g} = 1$)
+and child means $m_{g, c}$, the parent's conditional mean is
+$\mu_{g, P} = \sum_{c \in \text{ch}(P)} p_{c \mid P, g} m_{g, c}$. Under a binary contrast
+($g \in \{0, 1\}$), exact midpoint telescoping decomposes the parent shift identically:
 
 ```{math}
 :nowrap: true
 
 \begin{align}
-  \operatorname{Cov}_{\text{obs}}(Y_g, Y_h)
-  &= C_{gh} + \underbrace{\sum_k A^{\text{intra}}_{k,gh}}_{A^{\text{intra}}_{gh}}
-            + \underbrace{\sum_{k<\ell} A^{\text{inter}}_{(k,\ell),gh}}_{A^{\text{inter}}_{gh}}
-            + I_{gh} + \Delta_{gh}, \\
-  r_{\text{obs}}(g, h) &= r_C + r_A + r_I + r_\Delta.
+  \Delta \mu_P
+  &= \mu_{1, P} - \mu_{0, P}
+   = \underbrace{\sum_{c \in \text{ch}(P)} \bar{p}_{c \mid P} (m_{1, c} - m_{0, c})}_{\Delta \mu_P^{\text{intrinsic}}\;\text{(child activation)}}
+   + \underbrace{\sum_{c \in \text{ch}(P)} (p_{c \mid P, 1} - p_{c \mid P, 0}) \bar{m}_c}_{\Delta \mu_P^{\text{turnover}}\;\text{(sub-lineage turnover)}},
 \end{align}
 ```
 
-Correlation scaling enforces a $\ge 5\%$ SNR floor and symmetric PSD bound ($|r_{\text{obs}}| \le 1$)
-while preserving exact additivity. Under `batch_mode="pool"`, both covariance components and
-exact additive per-identity / cross-lineage attribution matrices are pooled across all valid
-batches, and leave-one-subject-out jackknife SEs (treating 2-subject batches as single
-leave-batch-out units) refit both quadratic log-depth residualization and EB hyperparameters
-inside every fold on sufficient moments. Comparing strata yields exact Welch (unpaired) or
-paired/partially-paired subject-clustered jackknife tests on
-$\Delta r_{\text{obs}} = \Delta r_C + \Delta r_A + \Delta r_I + \Delta r_\Delta$ with BH FDR
-({cite:p}`Benjamini1995`).
+where $\bar{p}_{c \mid P} = \tfrac{1}{2}(p_{c \mid P, 0} + p_{c \mid P, 1})$ and
+$\bar{m}_c = \tfrac{1}{2}(m_{0, c} + m_{1, c})$. For continuous exposures $x$, differentiating
+$\mu_P(x) = \sum_c p_{c \mid P}(x) m_c(x)$ yields the exact scale-invariant quotient rule:
+
+```{math}
+:nowrap: true
+
+\begin{align}
+  \frac{\partial \mu_P}{\partial x}
+  &= \sum_{c \in \text{ch}(P)} p_{c \mid P} \frac{\partial m_c}{\partial x}
+   + \sum_{c \in \text{ch}(P)} \frac{\partial p_{c \mid P}}{\partial x} m_c,
+  \qquad
+  \frac{\partial p_{c \mid P}}{\partial x}
+   = \frac{1}{q_P}\left(\frac{\partial q_c}{\partial x} - p_{c \mid P}\frac{\partial q_P}{\partial x}\right).
+\end{align}
+```
+
+Recursing bottom-up from the adaptive frontier $\mathcal{F}$ ensures exact cascading closure
+($< 10^{-15}$) across arbitrary 3+ tier ontologies, while comparing the telescoped shift against
+the direct parent-level GLS fit isolates `parent_pairing_gap`.
+
+## 6. Non-destructive 4-mode chunked annotation audit (`m.annotation_audit()`)
+
+Hard discrete partitions can blur continuous differentiation trajectories or low-confidence
+boundaries between sibling subtypes. Without perturbing the hard-tree Tree-BHDM point estimates,
+`braidlet` streams cell-level uncertainty inputs in `16k`-row chunks (`< 29 MiB` RSS delta at
+`1.25M` cells) across four modes:
+
+1. **Mode A (`probs_obsm`)**: Soft leaf posteriors $P_{i\ell}$ compute exact Shannon entropy,
+   soft-vs-hard mass distortion, and donor-level soft vs hard contrast ratios.
+2. **Mode B (`conf_obs`)**: Scalar per-cell mapping confidence summarizes low-confidence mass
+   per leaf and parent branch.
+3. **Mode C (`tier_probs_obsm`)**: Multi-tier soft posteriors check marginal coherence
+   $\|P^{(t)} - A_{t \leftarrow t+1} P^{(t+1)}\|_1$ across consecutive present ontology tiers.
+4. **Mode D (`connectivities_obsp`)**: Zero-diagonal kNN graph weights quantify cross-sibling
+   boundary edge rates (`sibling_boundary_rate`) and exposure-differential bleed, attaching
+   non-destructive `telescoping_qc_status` flags via `annotate_telescoping_qc()`.

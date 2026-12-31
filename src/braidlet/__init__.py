@@ -1,11 +1,10 @@
-"""Donor-level gene programme, variance, contrast, and co-variation decomposition.
+"""Cell-level Tree-Structured Bilinear Hierarchical Mixed Model for single-cell cohorts.
 
-Top-level API (15 lazy-loaded symbols):
-- Workflows: ``analyse``, ``coexpression``, ``estimate``, ``contrast``, ``bridge``, ``simulate``
-- Baselines: ``pseudobulk_de``, ``differential_abundance``
-- Result types: ``Analysis``, ``Coexpression``, ``Contrast``, ``DonorProgrammes``,
-                ``InterpretationBridge``
-- Submodules: ``pl`` (5 headless plots, lazy matplotlib) and ``tl`` (low-level stats/adapters)
+Top-level API (6 lazy-loaded symbols):
+- Workflows: ``fit``, ``simulate``
+- Core classes: ``Braidlet``, ``DonorProgrammes``
+- Submodules: ``pl`` (6 headless scientific plots, lazy matplotlib) and ``tl``
+  (low-level streaming, ontology, discovery, and DE/DA/Milo adapter primitives)
 """
 
 from __future__ import annotations
@@ -17,32 +16,19 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from . import pl, tl
-    from ._coexpression import Coexpression, coexpression
-    from ._contrast import Contrast, contrast
-    from .adapters import bridge
-    from .analysis import Analysis, analyse, estimate
-    from .baselines import InterpretationBridge, differential_abundance, pseudobulk_de
+    from .api import Braidlet, fit
     from .donor import DonorProgrammes
     from .simulation import simulate
 
 try:
     __version__ = _pkg_version("braidlet")
 except PackageNotFoundError:  # pragma: no cover - uninstalled source tree
-    __version__ = "0.9.0"
+    __version__ = "1.0.0"
 
 _EXPORTS: dict[str, tuple[str, str]] = {
-    "Analysis": (".analysis", "Analysis"),
-    "Coexpression": ("._coexpression", "Coexpression"),
-    "Contrast": ("._contrast", "Contrast"),
+    "Braidlet": (".api", "Braidlet"),
     "DonorProgrammes": (".donor", "DonorProgrammes"),
-    "InterpretationBridge": (".baselines", "InterpretationBridge"),
-    "analyse": (".analysis", "analyse"),
-    "bridge": (".adapters", "bridge"),
-    "coexpression": ("._coexpression", "coexpression"),
-    "contrast": ("._contrast", "contrast"),
-    "differential_abundance": (".baselines", "differential_abundance"),
-    "estimate": (".analysis", "estimate"),
-    "pseudobulk_de": (".baselines", "pseudobulk_de"),
+    "fit": (".api", "fit"),
     "simulate": (".simulation", "simulate"),
 }
 
@@ -65,19 +51,10 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
-    "Analysis",
-    "Coexpression",
-    "Contrast",
+    "Braidlet",
     "DonorProgrammes",
-    "InterpretationBridge",
-    "analyse",
-    "bridge",
-    "coexpression",
-    "contrast",
-    "differential_abundance",
-    "estimate",
+    "fit",
     "pl",
-    "pseudobulk_de",
     "simulate",
     "tl",
 ]

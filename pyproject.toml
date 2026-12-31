@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "braidlet"
-version = "0.9.0"
-description = "Donor-level gene programme discovery, composition/activity/pairing variance decomposition, Kitagawa-Oaxaca contrasts, and de-confounded donor co-variation for single-cell data"
+version = "1.0.0"
+description = "Cell-level tree-structured bilinear hierarchical mixed model for multi-tier composition, activity, pairing, and contrast decomposition in single-cell cohorts"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

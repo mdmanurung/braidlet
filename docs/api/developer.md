@@ -1,6 +1,6 @@
 # Developer (`bl.tl`)
 
-Import the low-level toolbox via:
+Import low-level primitives via:
 
 ```python
 import braidlet as bl
@@ -10,30 +10,37 @@ import braidlet as bl
 .. currentmodule:: braidlet
 ```
 
-## Variance decomposition & uncertainty
+## Streaming, ontologies & annotation audits
 
-Exact finite-sample noise-corrected estimators, jackknife standard errors, batch-blocked
-permutation tests, and batch-stratified sensitivity checks.
+Single-pass extract-and-detach streaming (`backed="r"` HDF5 ready), strict multi-tier ontology
+trees, and 16k-row chunked 4-mode annotation QC audits (`< 29 MiB` RSS delta at 1.25M cells).
 
 ```{eval-rst}
 .. autosummary::
    :toctree: reference/
    :nosignatures:
 
-   tl.decompose
-   tl.decompose_coexpression
-   tl.fraction_covariance
-   tl.component_shares
-   tl.jackknife
-   tl.pairing_permutation_test
-   tl.batch_stratified_decomposition
+   tl.stream_from_anndata
+   tl.stream_from_scores
+   tl.annotation_audit
+   tl.annotate_telescoping_qc
 ```
 
-## Programme discovery & normalisation
+```{eval-rst}
+.. autosummary::
+   :toctree: reference/
+   :template: autosummary/class.rst
+   :nosignatures:
 
-Streaming donor sufficient-statistic aggregation, pooled `scran` / library size factors,
-donor-signal gene screening, varimax programme discovery, species-aware technical gene
-filters, and GMT gene-set scoring.
+   tl.CellTypeTree
+   tl.SufficientStats
+   tl.AnnotationAuditResult
+```
+
+## Stage-1 programme discovery & normalisation
+
+Decoupled upstream cross-fitted donor programme discovery, pooled `scran` / library size
+factors, donor-signal gene screening, species-aware technical gene filters, and GMT scoring.
 
 ```{eval-rst}
 .. autosummary::
@@ -61,9 +68,9 @@ filters, and GMT gene-set scoring.
 
 ## External tool adapters
 
-Schema normalisers and bridging utilities connecting external DE (`PyDESeq2`, `DESeq2`,
-`dreamlet`, `edgeR`, `scanpy`), DA (`crumblr`, `scCODA`, `propeller`), and neighbourhood
-(`Milo`, `miloDE`, `LEMUR`) outputs to `braidlet` regimes.
+Schema normalisers connecting external DE (`PyDESeq2` dicts/MultiIndex, `DESeq2`, `dreamlet`,
+`edgeR`, `scanpy`), DA (`crumblr` unnamed index, `scCODA`, `propeller`), and neighbourhood
+(`Milo`, `miloDE`, `LEMUR`) outputs to {meth}`braidlet.Braidlet.bridge`.
 
 ```{eval-rst}
 .. autosummary::
@@ -75,6 +82,13 @@ Schema normalisers and bridging utilities connecting external DE (`PyDESeq2`, `D
    tl.adapt_milo_da
    tl.adapt_milode
    tl.adapt_lemur
-   tl.bridge_interpretation
-   tl.bridge_milo
+```
+
+```{eval-rst}
+.. autosummary::
+   :toctree: reference/
+   :template: autosummary/class.rst
+   :nosignatures:
+
+   tl.BridgeResult
 ```

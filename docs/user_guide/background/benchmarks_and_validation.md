@@ -1,5 +1,23 @@
 # Benchmarks & Real-Data Validation
 
+## 0. `braidlet` v1.0.0 Tree-BHDM Verification & Million-Cell Scaling
+
+All v1.0.0 unit invariants (`U1–U12`, `12/12`), raw Gamma–Poisson NB simulation gates
+(`S1–S8`, `20/20`), real-count falsification gates (`R1`, `R-Null-1`, `F1b`, `F2`), and
+million-cell `backed="r"` scaling runs passed (`OMP_NUM_THREADS=1`, fixed seeds):
+
+| Suite / Cohort | Scale | Key Measured Result |
+|---|---|---|
+| **`U1–U12` Unit Invariants** (`tests/test_v1_invariants.py`) | 12/12 gates | Exact tier $V_{\text{obs}}$ conservation (`< 1e-12`), exact Matrix Tree-BP (`< 1e-10`), scale-profiled REML `(1\|batch)` null ratio `0.954`, `1–5` tier HLCA/OneK1K trees. |
+| **`S1–S8` Raw NB Suite** (`benchmarks/v1_nb_suite.py`) | 20/20 gates | `cov95(C/A/Δ) = 97.5–100%` at `60%` sparsity (vs `45.6%` in v0.9.0); zero Level-1 endogeneity; `0%` Heywood collapse; zero cross-arm leakage (`F1b` `0.038–0.069`). |
+| **Stephenson COVID-19 (`R1` + `R-Null-1`)** | `57,146` cells, `113` donors, `6 → 42` subtypes | `10.1 s` `backed="r"` at `0.51 GiB` RSS; `excluded_fraction_mass = 0.0`, telescoping residual `3.89e-16`, `V_obs` tier diff `2.78e-17`; `100` within-Site perms empirical FPR **`0.050–0.054`**. |
+| **OneK1K Million-Cell PBMC** (`data/atlases/onek1k.h5ad`) | `1,248,980` cells, `981` donors, `75` pools, `6 → 29` types | Streamed in **`251.1 s`** at **`4.38 GiB` peak RSS** (**`12.3×` less RAM** than v0.9.0's `54.07 GiB`; **`1.9 MiB`** `.save()` bundle); `V_obs` tier diff **`1.39e-17`**; `batch_mode="adjust"` removes **`16.8–19.9%`** between-pool variance. |
+| **TMS Mouse Spleen & `F2` Audit** | `13` mice (`2` tiers) + `1.25M`-cell audit | TMS: `11.5 s`, `0.86 GiB` RSS, `V_obs` tier diff `0.0`, `excluded_mass = 0.0`. `annotation_audit`: `100%` bleed sensitivity, `0%` discrete FPR, `4.9 s` / `28.2 MiB` RSS delta at `1.25M` cells. |
+
+---
+
+## Historical `v0.9.0` Baseline Benchmarks
+
 Reproducible end-to-end Negative Binomial (NB) count calibration suites, head-to-head Python
 competitor benchmarks, 500,000-cell backed HDF5 scaling tests, and unified Stephenson COVID-19
 / Tabula Muris Senis validation results (`braidlet 0.9.0`, `OMP_NUM_THREADS=1`, fixed seeds).

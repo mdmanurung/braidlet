@@ -29,7 +29,81 @@ from scipy import sparse
 from scipy.optimize import linear_sum_assignment
 
 from ._core import eb_blup_means, eb_dirichlet_props
-from .stats import decompose, fraction_covariance
+
+
+def _screen_fraction_cov(counts: np.ndarray) -> np.ndarray:
+    c = np.asarray(counts, dtype=np.float64)
+    n = c.sum(axis=1)
+    p = c / np.maximum(n[:, None], 1.0)
+    cov = np.einsum("dk,kl->dkl", p, np.eye(p.shape[1])) - np.einsum("dk,dl->dkl", p, p)
+    return cov / np.maximum(n - 1.0, 1.0)[:, None, None]
+
+
+def _screen_decompose(
+    p: np.ndarray,
+    m: np.ndarray,
+    noise: np.ndarray,
+    *,
+    fraction_cov: np.ndarray,
+    posterior: bool = False,
+) -> pd.DataFrame:
+    d_n = len(p)
+    w = np.full(d_n, 1.0 / d_n, dtype=np.float64)
+    p_bar = w @ p
+    pc = p - p_bar
+    cov_p = (pc * w[:, None]).T @ pc
+    m0 = m - m[0, 0]
+    m_bar = np.einsum("d,dkj->kj", w, m0)
+    mc = m0 - m_bar
+    y = np.einsum("dk,dkj->dj", p, m0)
+    yc = y - w @ y
+    observed = w @ (yc * yc)
+    composition = w @ ((pc @ m_bar) ** 2)
+    activity = w @ (np.einsum("k,dkj->dj", p_bar, mc) ** 2)
+    interaction = np.einsum("d,dkj,kl,dlj->j", w, mc, cov_p, mc, optimize=True)
+
+    sgn = 1.0 if posterior else -1.0
+    cent = w - w * w
+    kt = np.einsum("d,dkj->kj", cent, noise)
+    mean_n = np.einsum("d,dkj->kj", w * w, noise)
+    ks = np.einsum("d,dkl->kl", cent, fraction_cov)
+    pbar_cov = np.einsum("d,dkl->kl", w * w, fraction_cov)
+    sd = np.einsum("dkk->dk", fraction_cov)
+
+    obs_b = cent @ (
+        np.einsum("dk,dkj->dj", p * p, noise)
+        + np.einsum("dkj,dkl,dlj->dj", m0, fraction_cov, m0, optimize=True)
+        + sgn * np.einsum("dk,dkj->dj", sd, noise)
+    )
+    comp_b = (
+        cov_p.diagonal() @ mean_n
+        + np.einsum("kj,kl,lj->j", m_bar, ks, m_bar, optimize=True)
+        + sgn * (ks.diagonal() @ mean_n)
+    )
+    act_b = (
+        cent @ np.einsum("k,dkj->dj", p_bar * p_bar, noise)
+        + np.einsum("d,dkj,dlj,kl->j", w, mc, mc, pbar_cov, optimize=True)
+        + sgn * (pbar_cov.diagonal() @ kt)
+    )
+    int_b = (
+        cov_p.diagonal() @ kt
+        + np.einsum("d,dkj,kl,dlj->j", w, mc, ks, mc, optimize=True)
+        + sgn * (ks.diagonal() @ kt)
+    )
+    obs = observed + sgn * obs_b
+    comp = composition + sgn * comp_b
+    act = activity + sgn * act_b
+    inter = interaction + sgn * int_b
+    return pd.DataFrame(
+        {
+            "observed": obs,
+            "composition": comp,
+            "activity": act,
+            "interaction": inter,
+            "delta": obs - (comp + act + inter),
+        }
+    )
+
 
 TECHNICAL_HUMAN = {
     "ribosomal": r"^(RP[SL]\d+[A-Z]?\d*|RPLP[0-2]|RPSA)$",
@@ -542,7 +616,7 @@ def gene_screen(
             p_bar = p_use.mean(axis=0)
         else:
             p_use = counts_f / counts_f.sum(axis=1, keepdims=True)
-            fcov = fraction_covariance(counts_i)
+            fcov = _screen_fraction_cov(counts_i)
             p_bar = p_use.mean(axis=0)
 
         parts = []
@@ -563,13 +637,13 @@ def gene_screen(
                         "k,kg->g", p_bar, np.nan_to_num(np.nanmean(means_c, axis=0), nan=0.0)
                     )
                     m_eb, v_eb = _eb_means_fast(counts_i, means_c, within_k_c)
-                    res_c = decompose(p_use, m_eb, v_eb, fraction_cov=fcov, posterior=True)
+                    res_c = _screen_decompose(p_use, m_eb, v_eb, fraction_cov=fcov, posterior=True)
                 else:
                     var_c = (sumsq_c - (sums_c * sums_c) / n_3) / (n_3 - 1.0)
                     noise_c = np.clip(var_c, 0.0, None) / n_3
                     within_c = p_bar @ within_k_c
                     level_c = np.einsum("k,kg->g", p_bar, np.nanmean(means_c, axis=0))
-                    res_c = decompose(p_use, means_c, noise_c, fraction_cov=fcov)
+                    res_c = _screen_decompose(p_use, means_c, noise_c, fraction_cov=fcov)
             parts.append(res_c[["observed", "composition", "activity", "interaction", "delta"]])
             within_parts.append(within_c)
             level_parts.append(level_c)

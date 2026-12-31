@@ -1,9 +1,44 @@
 # Changelog
 
-## 0.9.0
+## v1.0.0 — Unified Tree-Structured Bilinear Hierarchical Mixed Model
 
-### Highlights
-- **Variance decomposition & Empirical-Bayes shrinkage**: exact finite-sample noise-corrected variance decomposition (`observed = composition + activity + interaction + delta`), within-stratum Dirichlet–Multinomial and Gaussian–Gaussian EB BLUP shrinkage (`rare_identity_strategy="shrink"`, `posterior=True`) with available-case unsupervised discovery, `eb_delta_attenuation` reliability diagnostics, exact EB-shrunk `comp_term`/`act_term` donor coordinates, all-component leave-one-donor/subject-out jackknife CIs, EB-aware batch-stratified sensitivity, strict out-of-fold cross-fitting (with unit-normalized gene-intersection alignment, fold-screened `reproducibility()`, `crossfit_min_cosine` in `programme_checks.csv` / `diagnostics.json`, and explicit low-alignment warnings), and batch/subject-blocked permutation tests.
-- **Contrasts**: covariate-adjusted DerSimonian–Laird WLS and 1-random-intercept Woodbury GLS `(1|donor)` with closed-form Satterthwaite degrees of freedom, zero-fill-free Shapley and descriptive Kitagawa–Oaxaca 3-way splits (`direct_ref`, `indirect_ref`, `interaction_shift`) plus exact `bulk_shift = total + pairing_cov_shift` closure, continuous exposure slopes, and vectorized marginal-null Rademacher/Webb wild-cluster bootstrap inference.
-- **Bilinear co-variation decomposition**: polarized covariance decomposition (`C`, `A_intra`, `A_inter`, `I`, `Delta`) with donor-level quadratic within-identity log-library depth adjustment on raw counts, SNR/PSD-safe correlations (`|r_obs| <= 1`), `max_features=250` memory guard, exact identity attribution (`top_intra_identity`, `top_inter_pair`) pooled across all valid batches under `batch_mode="pool"` (plus explicit unadjusted-batch warnings under `batch_mode="block"`), subject-clustered and covariance-pooled batch jackknife SEs refitting both EB shrinkage and quadratic depth residualization inside every LOO fold (including exact leave-batch-out handling for 2-donor batches under `min_donors=2`), null-centered `r_Delta` tests, BH FDR, differential co-variation, edge-list DataFrame input, and CLI `braidlet coexpression`.
-- **Baselines, adapters & plotting**: pseudobulk DE (`use_raw=True` supported), CLR + Wilcoxon differential abundance, external adapters for `dreamlet`, `PyDESeq2`, `crumblr`, `scCODA`, `Milo`, `miloDE`, and `LEMUR`, and optional headless matplotlib figures (`braidlet.pl`).
+### Architecture & API Unification
+- Replaced v0.9's separate estimators with one cell-level **Tree-Structured Bilinear Hierarchical
+  Mixed Model (Tree-BHDM)** streaming directly from in-RAM or `backed="r"` `AnnData` with zero
+  upstream pseudobulking and zero new core dependencies.
+- Consolidated top-level surface to **6 lazy-loaded exports**: `fit`, `Braidlet`,
+  `DonorProgrammes`, `simulate`, `pl`, and `tl`.
+- Unified CLI to `braidlet fit` and `braidlet demo`.
+- Unified headless plotting (`bl.pl`) to 6 Okabe-Ito helpers taking one `Braidlet` object:
+  `variance`, `telescoping`, `pairing`, `contrast`, `celltypes`, and `bridge`.
+
+### Statistical & Systems Upgrades
+- **Extract-and-detach streaming (`_stream.py`)**: Single-pass Chan online merge into immutable
+  `(counts, sums, sse, sum_inv_lib)` (`4.38 GiB` peak RSS / `251 s` on `1.25M`-cell OneK1K vs
+  `54.07 GiB` in v0.9.0; `1.9 MiB` offline bundle), `.save()`/`.load()`
+  with `manifest.json` preserving leading-zero sample IDs and sample-consistent `NaN` metadata.
+- **Messy real ontologies (`CellTypeTree`)**: Handles 1–5+ tiers, HLCA/Perez trailing missing
+  values (`Parent::unspecified` vs early-terminating leaves), interior-hole rejection,
+  OneK1K/Indonesia `"NK":"NK"` self-parents, same-label unary contraction, and
+  `on_collision="error"|"disambiguate"`.
+- **Exogenous Level-1 variance**: $(n-1)$-weighted 2-variable NNLS eliminating donor-`SSE`
+  endogeneity, retaining $n=1$ singletons, and inheriting lowest-ancestor pooled variance when
+  a leaf has only singletons.
+- **Tree-Logistic-Normal (TLN) + Global/Branch/Leaf Tree-BP (`_model.py`)**: Exact $O(m d^3)$
+  block-Woodbury Laplace-EM and exact $O(M m^3)$ Matrix Tree-BP for longitudinal `(1|donor)` and
+  REML `(1|batch)` with scale-profiled ICC M-step and Law-of-Total-Variance BLUP batch
+  adjustment (`batch_mode="adjust"`). Conserves $V_{\text{obs}}$ identically across all tiers
+  ($< 10^{-12}$) with exact 4-term tier transfer ($\Delta C + \Delta A + \Delta I + \Delta\Delta = 0$).
+- **Zero-leakage contrasts & `P::other`**: Adaptive frontier $\mathcal{F}$ with explicit
+  `P::other` residual pooling (100% tissue mass conservation, excluded from leaf BH-FDR),
+  univariate $Z$-fitted WLS/GLS activity shifts, **Louis observed-information EM wild-cluster
+  bootstrap** (`0.050–0.054` empirical FPR on real Stephenson 6->42 counts), and exact bottom-up
+  cascading telescoping (binary midpoint + scale-invariant continuous quotient rule).
+- **4-mode chunked `annotation_audit()` (`_audit.py`)**: Streams `16k`-row chunks (`< 29 MiB`
+  at `1.25M` cells) across `probs_obsm`, `conf_obs`, `tier_probs_obsm`, and zero-diagonal kNN
+  `connectivities_obsp`, attaching non-destructive `telescoping_qc_status`.
+- **Hardened ecosystem `bridge()` (`_bridge.py`)**: Fixed unnamed-index `crumblr`, `PyDESeq2`
+  dicts/MultiIndex, `scanpy` `group` column handling, `scCODA`, `Milo`, `miloDE`, and `LEMUR`.
+
+## v0.9.0 — Frozen Legacy Baseline
+- Frozen on tag `v0.9.0` (`1500e78`) as the multi-atlas baseline benchmark release.

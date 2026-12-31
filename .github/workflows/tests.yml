@@ -43,7 +43,7 @@ jobs:
           (cd /tmp && /tmp/wheel_venv/bin/python -c "import braidlet, pathlib; assert 'site-packages' in str(pathlib.Path(braidlet.__file__).resolve()); print(braidlet.__file__)")
           (cd /tmp && /tmp/wheel_venv/bin/braidlet --help > /dev/null)
           (cd /tmp && /tmp/wheel_venv/bin/braidlet demo --scenario two_group --out /tmp/wheel_demo)
-          (cd /tmp && /tmp/wheel_venv/bin/pytest -c /dev/null -q "$GITHUB_WORKSPACE/tests/test_audit_patches.py")
+          (cd /tmp && /tmp/wheel_venv/bin/pytest -c /dev/null -q "$GITHUB_WORKSPACE/tests/test_v1_api.py")
 
   core-no-matplotlib:
     runs-on: ubuntu-latest

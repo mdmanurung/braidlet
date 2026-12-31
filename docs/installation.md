@@ -2,7 +2,7 @@
 
 ## Quick install
 
-`braidlet` requires Python 3.10–3.13 and depends only on `numpy`, `scipy`, `pandas`, and
+`braidlet` requires Python ≥ 3.10 (tested on 3.10–3.14) and depends only on `numpy`, `scipy`, `pandas`, and
 `anndata` (no PyTorch, JAX, or GPU required). We recommend installing into a virtual environment
 to avoid conflicts with other single-cell packages.
 
@@ -28,7 +28,7 @@ section below.
 ### Virtual environment
 
 A virtual environment can be created with either `uv` or `conda`. We currently support
-Python 3.10 – 3.13.
+Python 3.10 – 3.14.
 
 For `venv`, we recommend [uv](https://github.com/astral-sh/uv):
 
@@ -82,13 +82,13 @@ Confirm that the package, lazy imports, and CLI work cleanly:
 ```bash
 python -c "import braidlet as bl; print(bl.__version__)"
 braidlet --help
-braidlet demo --scenario two_group --out /tmp/braidlet_smoke
+braidlet demo --scenario hierarchical --out /tmp/braidlet_smoke
 ```
 
 ## Large-cohort & HPC usage
 
-For cohorts exceeding ~200,000 cells, open the `.h5ad` file in backed read-only mode
-(`anndata.read_h5ad("atlas.h5ad", backed="r")`) or pass `--backed` to the CLI. Both default
-`size_factors="scran"` and `size_factors="library"` stream cell matrices in bounded chunks
-without loading `X` into RAM. On shared HPC clusters, align BLAS thread variables with your
-allocated cores (`--threads 1` or `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1`).
+For cohorts exceeding ~200,000 cells, pass the `.h5ad` file path directly to `bl.fit("atlas.h5ad", ...)`
+or `braidlet fit atlas.h5ad ...`. `braidlet` opens the file in `backed="r"` mode automatically,
+streams raw cell counts in bounded `16,384`-cell chunks into immutable sufficient statistics, and
+closes the HDF5 handle immediately (extract-and-detach). On shared HPC clusters, align BLAS thread
+variables with your allocated cores (`--threads 1` or `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1`).

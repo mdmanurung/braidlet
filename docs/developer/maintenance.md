@@ -5,15 +5,14 @@
 Before tagging a new version of `braidlet`:
 
 1. **Bump version** in `pyproject.toml` and fallback `__version__` in `src/braidlet/__init__.py`.
-2. **Update `CHANGELOG.md`** (automatically included in {doc}`/changelog`).
+2. **Update `CHANGELOG.md`** and `docs/changelog.md`.
 3. **Verify tests and packaging**:
 
    ```bash
    ruff check src tests
    ruff format --check src tests
    pytest -q
-   python -m build
-   twine check dist/*
+   uv build --wheel
    ```
 
 4. **Verify strict documentation build**:
@@ -23,16 +22,19 @@ Before tagging a new version of `braidlet`:
    ```
 
 5. **Tag and push** to `main`; GitHub Actions runs `.github/workflows/tests.yml` across
-   Python 3.10–3.13 (plus a no-`matplotlib` core job) and `.github/workflows/docs.yml` to build
+   Python 3.10–3.14 (plus a no-`matplotlib` core job) and `.github/workflows/docs.yml` to build
    and deploy the documentation site.
 
-## Reproducing benchmarks and multi-atlas figures
+## Reproducing v1.0.0 validation and historical v0.9.0 benchmarks
 
-- **Synthetic NB calibration & Python head-to-head benchmarks**:
-  `benchmarks/01_nb_calibration_and_eb.py`, `benchmarks/02_head_to_head_competitors.py`, and
-  `benchmarks/03_render_benchmark_figures.py`.
-- **Stephenson COVID-19 & TMS Mouse Spleen proof suite**:
-  `scripts/01_compute-proof-tables.py` and `scripts/02_render-proof-figures.py`.
-- **Multi-atlas PBMC synthesis & 500k backed `scran` benchmark**:
-  `scripts/10_run-indonesia.py`, `scripts/11_run-onek1k.py`, `scripts/12_run-perez-sle.py`,
-  `scripts/13_bench-backed-scran.py`, and `scripts/03_render-multi-atlas-figures.py`.
+- **v1.0.0 unit invariants (`U1–U12`) & API suite**:
+  `pytest -q tests/test_v1_invariants.py tests/test_v1_api.py`.
+- **v1.0.0 raw Gamma–Poisson NB suite (`S1–S8`) & falsification gates (`F1b`, `F2`)**:
+  `benchmarks/v1_nb_suite.py` and `benchmarks/v1_falsification_gates.py`.
+- **v1.0.0 real Stephenson COVID-19 (`R1`) & 100-permutation null calibration (`R-Null-1`)**:
+  `benchmarks/v1_stephenson_r1_and_null.py`.
+- **v1.0.0 graphical model schematics**:
+  `scripts/04_render-model-schematics.py`.
+- **Historical v0.9.0 multi-atlas & competitor baseline** (preserved on git tag `v0.9.0`):
+  `benchmarks/01_nb_calibration_and_eb.py`, `benchmarks/02_head_to_head_competitors.py`,
+  and `scripts/10_run-indonesia.py` – `scripts/13_bench-backed-scran.py`.

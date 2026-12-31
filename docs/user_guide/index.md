@@ -1,68 +1,37 @@
 # User guide
 
-`braidlet` is composed of donor-level statistical estimators built around one finite-sample
-noise-corrected algebraic identity. In the user guide, we provide an overview of each method
-with emphasis on the math behind the estimator, how each mathematical variable maps to code
-and output columns, and how to interpret diagnostics in real cohorts.
+`braidlet` v1.0 unifies single-cell donor variance partitioning, multi-tier contrasts,
+parent-to-child shift telescoping, and annotation QC around one identifiable cell-level
+**Tree-Structured Bilinear Hierarchical Mixed Model (Tree-BHDM)**.
 
 :::{figure} /_static/tasks.png
 :align: center
-:alt: Overview of braidlet stages and tasks
+:alt: Unified braidlet v1.0 Tree-BHDM architecture overview
 :class: img-fluid
 
-Overview of the three-stage `braidlet` workflow: cross-fitted programme discovery and donor
-sufficient statistics (Stage 1), four-way variance and pairing decomposition (Stage 2), and
-contrasts, bilinear co-variation, and external DE/DA/Milo/LEMUR bridges (Stage 3).
+Architecture of `braidlet` v1.0: single-pass extract-and-detach streaming (Level 1),
+Tree-Logistic-Normal composition plus Global/Branch/Leaf Tree-BP activity (Level 2), and one
+`Braidlet` object exposing multi-tier variance, contrasts, telescoping, audits, and bridges.
 :::
 
-## Variance decomposition & programme discovery
+## Core model & workflows
 
 ```{eval-rst}
 .. list-table::
-   :widths: 22 60 18
+   :widths: 26 56 18
    :header-rows: 1
 
-   * - Method
-     - Tasks
-     - Reference
-   * - :doc:`/user_guide/models/variance_decomposition`
-     - Cross-fitted donor programme discovery, noise-corrected four-way variance decomposition (:math:`V_{\text{obs}} = C + A + I + \Delta`), jackknife CIs, batch-blocked pairing permutation tests
-     - :cite:p:`Lun2016`
-   * - :doc:`/user_guide/models/eb_shrinkage`
-     - 100% donor retention on sparse fine cell-type ontologies via strictly within-stratum Dirichlet–Multinomial and Gaussian–Gaussian EB BLUP shrinkage with ``posterior=True`` variance expectation
-     - :cite:p:`Stephenson2021,Yazar2022`
-```
-
-## Exposure contrasts & longitudinal designs
-
-```{eval-rst}
-.. list-table::
-   :widths: 22 60 18
-   :header-rows: 1
-
-   * - Method
-     - Tasks
-     - Reference
-   * - :doc:`/user_guide/models/contrasts`
-     - Covariate-adjusted two-group, continuous-exposure, and paired repeated-measures ``(1|donor)`` contrasts; zero-fill-free Shapley & Kitagawa–Oaxaca 3-way splits; wild-cluster bootstrap FDR; annotation-granularity sensitivity
-     - :cite:p:`Kitagawa1955,Oaxaca1973,DerSimonian1986,Swamy1972,Webb2023`
-```
-
-## Co-variation & ecosystem bridging
-
-```{eval-rst}
-.. list-table::
-   :widths: 22 60 18
-   :header-rows: 1
-
-   * - Method
-     - Tasks
-     - Reference
-   * - :doc:`/user_guide/models/coexpression`
-     - Polarized composition-deconfounded donor co-variation (:math:`r_{\text{obs}} = r_C + r_{A,\text{intra}} + r_{A,\text{inter}} + r_I + r_\Delta`), quadratic depth adjustment, pooled batch jackknife, differential co-variation
-     - :cite:p:`Su2023,Benjamini1995`
-   * - :doc:`/user_guide/models/bridges`
-     - Built-in moderated pseudobulk DE and CLR DA; unified adapters linking ``PyDESeq2``, ``dreamlet``, ``crumblr``, ``scCODA``, ``Milo``, ``miloDE``, and ``LEMUR`` to ``braidlet`` regimes
+   * - Guide
+     - Scope
+     - References
+   * - :doc:`/user_guide/models/tree_bhdm`
+     - Single-pass extract-and-detach streaming, exogenous Level-1 variance, node-wise Tree-Logistic-Normal (TLN), Global + Branch + Leaf Tree-BP, Law-of-Total-Variance ``batch_mode="adjust"``, exact tier-invariant :math:`V_{\text{obs}} = C + A + I + \Delta`
+     - :cite:p:`Lun2016,Stephenson2021,Yazar2022`
+   * - :doc:`/user_guide/models/contrasts_telescoping`
+     - Adaptive frontier :math:`\mathcal{F}` with ``P::other`` residual pooling (100% tissue mass conservation), strictly univariate zero-leakage activity GLS, Louis observed-information EM wild-cluster bootstrap, bottom-up cascading telescoping
+     - :cite:p:`Kitagawa1955,Oaxaca1973,DerSimonian1986,Webb2023`
+   * - :doc:`/user_guide/models/audit_and_bridges`
+     - 16k-row chunked 4-mode ``annotation_audit()`` (ESCHR top-2 margin, D-tier chain-rule entropy, active-edge bleed bounds, within-leaf margin gradient, advisory :math:`\mathcal{F}_{\text{qc}}`) and unified external DE/DA/Milo/miloDE/LEMUR ``bridge()``
      - :cite:p:`Love2014,Hoffman2021,Dann2022,AhlmannEltze2025`
 ```
 
@@ -78,42 +47,41 @@ contrasts, bilinear co-variation, and external DE/DA/Milo/LEMUR bridges (Stage 3
 
 ::::{tab-set}
 
-:::{tab-item} Analysis
+:::{tab-item} Braidlet
 
-An {class}`~braidlet.Analysis` is the primary container returned by {func}`~braidlet.analyse`
-and {func}`~braidlet.estimate`. It stores tidy pandas DataFrames (`components`, `donors`,
-`profiles`, `coverage`, `retention`, `support`, `batch_sensitivity`, `programme_checks`,
-`genes`), an optional {class}`~braidlet.Contrast`, learned {class}`~braidlet.DonorProgrammes`,
-and optional DE/DA/Milo bridges. Call `.write(out_dir)` to persist reviewable CSV/JSON/NPZ
-artifacts and `.plot(out_dir)` to export headless PDF/PNG figures.
+The primary model container returned by {func}`~braidlet.fit`, {meth}`~braidlet.Braidlet.from_h5ad`,
+{meth}`~braidlet.Braidlet.from_scores`, or {meth}`~braidlet.Braidlet.load`. Holds only immutable
+leaf sufficient statistics and ontology metadata (never pins `AnnData` or HDF5 handles in RAM)
+and exposes `.variance()`, `.contrast()`, `.telescoping()`, `.celltypes()`, `.donors()`,
+`.annotation_audit()`, `.bridge()`, `.summary()`, and `.save()`.
 :::
 
 :::{tab-item} DonorProgrammes
 
-A {class}`~braidlet.DonorProgrammes` object stores varimax-rotated gene loadings, within-donor
-standardisation scales, and the discovery pseudo-cell reference (`reference` and
-`median_total`). Persist trained programmes with `.save("programmes.npz")` and project new
-query cohorts onto the exact discovery scale using `DonorProgrammes.load(...).score(...)`.
+Stage-1 upstream varimax-rotated donor gene programmes discovered strictly prior to hierarchical
+decomposition (preventing $GL(R)$ rotational non-identifiability and contrast leakage). Persisted
+via `.save("programmes.npz")` and applied out-of-sample with `.score(...)`.
 :::
 ::::
 
 ::::{tab-set}
 
-:::{tab-item} Contrast
+:::{tab-item} TreeContrastResult
 
-A {class}`~braidlet.Contrast` holds zero-fill-free covariate-adjusted two-group, continuous, or
-paired repeated-measures splits (`split`, `composition`, `shift`, `adjusted`, `diagnostics`).
-Every binary contrast satisfies `total == composition + activity == direct_ref + indirect_ref + interaction_shift`
-and `bulk_shift == total + pairing_cov_shift` identically over estimable identities.
+Returned by {meth}`~braidlet.Braidlet.contrast`. Contains `donor_split` (Shapley & Kitagawa–Oaxaca
+3-way splits with Louis EM wild-cluster p-values), `celltypes` (node-level CLR abundance and
+univariate WLS/GLS activity shifts across frontier $\mathcal{F}$ and ancestors), `telescoping`
+(bottom-up parent-to-child turnover vs intrinsic shifts), `frontier_nodes`, `rolled_up_map`, and
+`diagnostics`.
 :::
 
-:::{tab-item} Coexpression
+:::{tab-item} AnnotationAuditResult
 
-A {class}`~braidlet.Coexpression` container holds polarized pairwise donor co-variation results
-(`pairs`, per-stratum correlation `matrices`, optional between-stratum `differential`, and
-`diagnostics`). Every pair satisfies `r_obs == r_C + r_A + r_I + r_Delta` with
-`r_A == r_A_intra + r_A_inter`, paired with exact leave-one-subject-out (or covariance-pooled
-batch) jackknife SEs and Benjamini–Hochberg FDR.
+Returned by {meth}`~braidlet.Braidlet.annotation_audit`. Provides `nodes` (exposure and batch
+confidence/margin drift), `edges` (active-edge directed bleed and analytical worst-case leakage
+bounds), `tiers` ($D$-tier chain-rule entropy), `margin_gradients` (threshold-free within-leaf
+slope against activity), and `recommended_frontier` ($\mathcal{F}_{\text{qc}}$). Never modifies
+hard-tree estimators.
 :::
 ::::
 
@@ -121,11 +89,9 @@ batch) jackknife SEs and Benjamini–Hochberg FDR.
 :hidden: true
 :maxdepth: 2
 
-models/variance_decomposition
-models/eb_shrinkage
-models/contrasts
-models/coexpression
-models/bridges
+models/tree_bhdm
+models/contrasts_telescoping
+models/audit_and_bridges
 background/pipeline_overview
 background/statistical_theory
 background/interpreting_results

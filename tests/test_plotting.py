@@ -1,94 +1,52 @@
-"""Tests for headless matplotlib plotting outputs and edge cases."""
+"""Headless plotting tests for all 6 unified braidlet v1.0 figures (``braidlet.pl``)."""
 
 from __future__ import annotations
 
-import numpy as np
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
-import braidlet as bl
+matplotlib = pytest.importorskip("matplotlib")
+from matplotlib.figure import Figure  # noqa: E402
+
+import braidlet as bl  # noqa: E402
 
 
-def test_plot_all_writes_figures_and_source_data(tmp_path):
-    adata = bl.simulate("two_group", n_donors=20, cells_per_donor=80, seed=4)
-    res = bl.analyse(
-        adata,
-        donor_key="donor",
-        stratum_key="stratum",
-        identity_key="identity",
-        batch_key="batch",
-        covariate_keys=["batch"],
-        n_programmes=2,
-        n_genes=80,
-        baselines=True,
-        seed=0,
-    )
-    fig_dir = tmp_path / "figures"
-    written = bl.pl.all(
-        res, fig_dir, formats=("pdf", "png"), de=res.de, da=res.da, bridge=res.bridge
-    )
-    assert len(written) == 8
-    for stem in ("decomposition", "pairing", "contrast", "bridge"):
-        assert (fig_dir / f"{stem}.pdf").exists()
-        assert (fig_dir / f"{stem}.png").exists()
-    for csv in (
-        "decomposition.csv",
-        "pairing_donors.csv",
-        "contrast_split.csv",
-        "bridge_summary.csv",
-    ):
-        assert (fig_dir / "source_data" / csv).exists()
+def test_all_six_pl_figures_headless(tmp_path: Path):
+    adata = bl.simulate("hierarchical", n_donors=20, cells_per_donor=120, seed=5)
+    gsets = {
+        "ISG_Global": list(adata.var_names[:12]),
+        "Cyto_Mixed": list(adata.var_names[12:24]),
+    }
+    m = bl.fit(adata, "donor", ["lineage", "identity"], gene_sets=gsets, batch_key="batch")
+    m.variance(tier="all", n_permutations=19, max_exact_loo=0, n_delete_d_folds=0, seed=0)
+    m.contrast("stratum", ref="control", covariates=("batch",), n_permutations=29, seed=0)
 
-
-def test_plot_edge_cases():
-    ad_1g = bl.simulate("amplify", n_donors=16, cells_per_donor=50, seed=0)
-    res = bl.analyse(
-        ad_1g,
-        donor_key="donor",
-        identity_key="identity",
-        n_programmes=1,
-        species="none",
-        n_permutations=9,
-    )
-    top_g = str(res.genes.iloc[0]["gene"])
-    dup_de = pd.DataFrame(
+    de_df = pd.DataFrame(
         {
-            "identity": ["A", "A", "B"],
-            "gene": [top_g, top_g, top_g],
-            "log2fc": [1.5, 0.2, -0.8],
-            "fdr": [0.001, 0.4, 0.02],
+            "identity": ["CD14_Mono", "CD8_Eff"],
+            "gene": [adata.var_names[0], adata.var_names[12]],
+            "log2fc": [1.5, 1.8],
+            "fdr": [0.001, 0.002],
         }
     )
-    da_sc = bl.tl.adapt_da_table(
-        pd.DataFrame(
-            {
-                "Cell Type": ["T", "B"],
-                "Final Parameter": [0.8, 0.0],
-                "Inclusion probability": [0.98, 0.05],
-            }
-        )
+    da_df = pd.DataFrame(
+        {"logFC": [0.9, -0.7], "adj.P.Val": [0.01, 0.02]},
+        index=["CD8_Eff", "CD8_Naive"],
     )
-    br = bl.tl.bridge_interpretation(res, de=dup_de)
-    fig1, _ = bl.pl.bridge(res, de=dup_de, da=da_sc, bridge=br)
-    with pytest.raises(ValueError, match="No included donor profiles"):
-        bl.pl.pairing(res, programme="NONEXISTENT", stratum="all")
-    empty_contrast = bl.Contrast(
-        split=pd.DataFrame(
-            {
-                "programme": ["P1"],
-                "resolution": ["identity"],
-                "total": [np.nan],
-                "total_se": [np.nan],
-                "composition": [np.nan],
-                "composition_se": [np.nan],
-                "activity": [np.nan],
-                "activity_se": [np.nan],
-            }
-        ),
-        composition=pd.DataFrame({"identity": ["A"], "clr_shift": [np.nan], "fdr": [0.01]}),
-        shift=pd.DataFrame(
-            {"identity": ["A"], "programme": ["P1"], "shift": [np.nan], "fdr": [0.01]}
-        ),
-    )
-    fig2, _ = bl.pl.contrast(empty_contrast)
-    assert fig1 is not None and fig2 is not None
+    br = m.bridge(de=de_df, da=da_df)
+
+    figs = {
+        "variance": bl.pl.variance(m, save=tmp_path / "variance"),
+        "telescoping": bl.pl.telescoping(m, feature="Cyto_Mixed", save=tmp_path / "telescoping"),
+        "pairing": bl.pl.pairing(m, color_by="stratum", save=tmp_path / "pairing"),
+        "contrast": bl.pl.contrast(m, save=tmp_path / "contrast"),
+        "celltypes": bl.pl.celltypes(m, feature="Cyto_Mixed", save=tmp_path / "celltypes"),
+        "bridge": bl.pl.bridge(br, save=tmp_path / "bridge"),
+    }
+    for name, fig in figs.items():
+        assert isinstance(fig, Figure), f"{name} did not return a matplotlib Figure"
+        assert (tmp_path / f"{name}.png").stat().st_size > 1_000
+        assert (tmp_path / f"{name}.pdf").stat().st_size > 1_000
+        assert (tmp_path / f"{name}.csv").exists()

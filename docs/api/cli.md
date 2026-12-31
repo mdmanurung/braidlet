@@ -1,104 +1,73 @@
 # Command-Line Interface (CLI)
 
-Installing `braidlet` exposes the `braidlet` console script with three subcommands (`demo`,
-`analyse`, and `coexpression`). The CLI uses lazy imports so `braidlet --help` runs instantly
-without loading `numpy`, `anndata`, or `matplotlib`.
+Installing `braidlet` exposes the `braidlet` console script with two lazy-loaded subcommands
+(`fit` and `demo`). `braidlet --help` starts immediately without importing `numpy`, `anndata`,
+or `matplotlib`.
 
 ## `braidlet demo`
 
-Run a built-in synthetic scenario with optional baselines and headless plots:
+Run a built-in synthetic single-cell cohort (including the 2-tier `hierarchical` scenario) with
+optional headless PDF/PNG plots:
 
 ```bash
 braidlet demo \
-  --scenario two_group \
-  --out results_demo \
-  --baselines \
-  --plots
+  --scenario hierarchical \
+  --n-donors 24 \
+  --plots \
+  --out results_demo
 ```
 
-Available `--scenario` choices: `composition_only`, `activity_only`, `amplify` (default),
-`buffer`, `rare`, `continuous`, `confounded`, `aliased`, `two_group`, `longitudinal`.
+Available `--scenario` choices: `composition_only`, `activity_only`, `amplify`, `buffer`,
+`rare`, `continuous`, `confounded`, `aliased`, `two_group`, `longitudinal`, `hierarchical`.
 
-## `braidlet analyse`
+## `braidlet fit`
 
-Run end-to-end donor-level programme discovery (or curated `--gene-sets` / `--scores-obsm`),
-variance decomposition, contrasts, baselines, and figures on an `.h5ad` file:
+Stream an `.h5ad` file directly in `backed="r"` mode, fit the unified v1.0 Tree-BHDM model,
+save immutable offline sufficient statistics (`manifest.json` + CSV/NPZ tables), and optionally
+run variance partitioning, exposure contrasts, telescoping, and headless figures:
 
 ```bash
-braidlet analyse counts.h5ad \
-  --donor donor_id \
-  --identity-key cell_type \
-  --stratum condition \
-  --batch-key batch \
-  --covariates batch sex age \
-  --rare-identity-strategy shrink \
-  --species auto \
-  --baselines \
+braidlet fit counts.h5ad \
+  --donor patient_id \
+  --identity-key pbmc_lineage author_cell_type \
+  --gene-sets signatures.gmt \
+  --batch-key Site \
+  --exposure Status \
+  --contrast-groups Healthy Covid \
+  --covariates Site sex \
   --plots \
-  --out results_run
+  --out results_covid
 ```
 
 ```{eval-rst}
 .. list-table::
-   :widths: 30 70
+   :widths: 32 68
    :header-rows: 1
 
    * - Option
      - Description
    * - ``--donor COL`` (required)
-     - Biological donor ID column in ``adata.obs``.
-   * - ``--identity-key COL`` (required)
-     - Disjoint cell-type or lineage label column in ``adata.obs``.
-   * - ``--sample-key COL`` / ``--subject-key COL``
-     - Capture/visit sample ID for repeated-measures ``(1|donor)`` longitudinal models.
-   * - ``--stratum COL`` / ``--contrast-groups REF ALT``
-     - Donor-constant stratum column (2 levels triggers contrast automatically).
-   * - ``--batch-key COL`` / ``--covariates ...``
-     - Batch column (permutation blocking + batch sensitivity) and linear nuisance covariates.
-   * - ``--layer NAME`` / ``--use-raw`` / ``--normalized``
-     - Matrix source selection (``--normalized`` supported with ``--gene-sets`` or ``--scores-obsm``).
-   * - ``--backed``
-     - Open ``.h5ad`` in streaming ``backed="r"`` HDF5 mode for >200k-cell atlases.
-   * - ``--size-factors scran|library``
-     - Cell normalisation (default ``scran`` pooled deconvolution).
-   * - ``--rare-identity-strategy``
-     - ``drop_donors`` (default), ``collapse_other``, ``drop_identities``, or ``shrink`` (within-stratum EB).
-   * - ``--coarse-identities FILE``
-     - JSON mapping ``{fine: coarse}`` for annotation-granularity sensitivity checks.
-   * - ``--gene-sets GMT`` / ``--scores-obsm KEY``
-     - Bypass discovery and score curated GMT gene sets or pre-computed ``obsm`` scores.
-   * - ``--n-programmes K`` / ``--n-genes G``
-     - Programme rank (default auto-selected) and screened gene count (default ``3000``).
-   * - ``--min-cells N`` / ``--min-donors D`` / ``--min-donor-frac F``
-     - Cell, donor, and rare-identity support thresholds (defaults ``2``, ``10``, ``0.8``).
-   * - ``--n-permutations P`` / ``--seed S`` / ``--no-crossfit``
-     - Permutation count (default ``999``), RNG seed, and optional in-sample discovery override.
-   * - ``--baselines`` / ``--plots`` / ``--save-h5ad``
-     - Compute built-in DE/DA bridge, render 5 core PDF/PNG figures, and save ``scored.h5ad``.
-   * - ``--threads N``
-     - Set ``OMP/OPENBLAS/MKL/NUMEXPR_NUM_THREADS`` (default ``1``).
+     - Biological donor/subject ID column in ``adata.obs``.
+   * - ``--identity-key COL [COL ...]`` (required)
+     - One or more coarse-to-fine cell-type columns in ``adata.obs``.
+   * - ``--identity-tree FILE``
+     - Optional JSON mapping ``{child: parent}`` for single-column ontologies.
+   * - ``--sample-key COL``
+     - Capture/visit sample ID for longitudinal ``(1|donor)`` repeated-measures fits.
+   * - ``--batch-key COL`` / ``--batch-mode adjust|unadjusted``
+     - Batch/pool column and Law-of-Total-Variance REML/fixed batch adjustment (default ``adjust``).
+   * - ``--by COL``
+     - Categorical stratum column for independent within-stratum variance partitioning.
+   * - ``--exposure COL`` / ``--ref VAL`` / ``--contrast-groups REF ALT``
+     - Binary or continuous exposure for zero-leakage contrasts and bottom-up telescoping.
+   * - ``--covariates COL [...]``
+     - Nuisance covariate columns adjusted in both TLN composition and univariate WLS/GLS activity.
+   * - ``--gene-sets GMT`` / ``--scores-obsm KEY`` / ``--scores-obs COL [...]`` / ``--genes G [...]`` / ``--programmes auto|K``
+     - Feature source (curated GMT gene sets, pre-computed scores, individual genes, or Stage-1 OOF discovery).
+   * - ``--on-collision error|disambiguate``
+     - Strict tree validation (default ``error``) or ``parent::child`` qualification for DAG labels.
+   * - ``--size-factors scran|library`` / ``--layer`` / ``--use-raw`` / ``--normalized``
+     - Matrix source and per-cell normalisation mode.
+   * - ``--n-permutations P`` / ``--plots`` / ``--seed S`` / ``--threads N``
+     - Permutation count, headless Okabe-Ito plots, RNG seed, and BLAS/OMP thread cap (default ``1``).
 ```
-
-## `braidlet coexpression`
-
-Decompose donor-level gene pairs, GMT regulons, or CollecTRI/LIANA edge lists directly from an
-`.h5ad` file:
-
-```bash
-braidlet coexpression counts.h5ad \
-  --donor donor_id \
-  --identity-key cell_type \
-  --stratum condition \
-  --batch-key batch \
-  --batch-mode pool \
-  --pairs-csv collectri_edges.csv \
-  --eb-shrink \
-  --plots \
-  --out results_grn
-```
-
-Key options: `--features ...`, `--pairs-csv FILE`, `--gene-sets GMT`, `--scores-obsm KEY`,
-`--max-features N` (default `250`; `0` disables the cap), `--batch-mode block|pool` (defaults to
-`pool` whenever `--batch-key` is supplied), `--contrast-groups REF ALT`, `--eb-shrink`,
-`--no-adjust-depth`, `--min-cells`, `--min-donors`, `--n-permutations`, `--seed`, `--plots`,
-`--threads`.

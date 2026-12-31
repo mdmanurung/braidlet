@@ -1,17 +1,17 @@
-"""Low-level statistical, discovery, sensitivity, and adapter tools (`braidlet.tl`)."""
+"""Low-level streaming, ontology, programme discovery, and adapter tools (``braidlet.tl``)."""
 
 from __future__ import annotations
 
-from ._coexpression import decompose_coexpression
-from .adapters import (
+from ._audit import AnnotationAuditResult, annotate_telescoping_qc, annotation_audit
+from ._bridge import (
+    BridgeResult,
     adapt_da_table,
     adapt_de_table,
     adapt_lemur,
     adapt_milo_da,
     adapt_milode,
-    bridge_milo,
 )
-from .baselines import bridge_interpretation
+from ._stream import CellTypeTree, SufficientStats, stream_from_anndata, stream_from_scores
 from .donor import (
     Discovery,
     DonorMoments,
@@ -23,16 +23,17 @@ from .donor import (
     score_gene_sets,
     technical_genes,
 )
-from .sensitivity import batch_stratified_decomposition
-from .stats import component_shares, decompose, fraction_covariance
-from .uncertainty import jackknife, pairing_permutation_test
 
 adapt_de = adapt_de_table
 adapt_da = adapt_da_table
 
 __all__ = [
+    "AnnotationAuditResult",
+    "BridgeResult",
+    "CellTypeTree",
     "Discovery",
     "DonorMoments",
+    "SufficientStats",
     "adapt_da",
     "adapt_da_table",
     "adapt_de",
@@ -40,20 +41,15 @@ __all__ = [
     "adapt_lemur",
     "adapt_milo_da",
     "adapt_milode",
-    "batch_stratified_decomposition",
-    "bridge_interpretation",
-    "bridge_milo",
-    "component_shares",
-    "decompose",
-    "decompose_coexpression",
+    "annotate_telescoping_qc",
+    "annotation_audit",
     "discover_programmes",
     "donor_moments",
-    "fraction_covariance",
     "gene_screen",
-    "jackknife",
     "library_size_factors",
-    "pairing_permutation_test",
     "read_gmt",
     "score_gene_sets",
+    "stream_from_anndata",
+    "stream_from_scores",
     "technical_genes",
 ]

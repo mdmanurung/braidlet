@@ -10,39 +10,22 @@ import braidlet as bl
 .. currentmodule:: braidlet
 ```
 
-## Workflows
+## Core entry points
 
-High-level entry points operating directly on `AnnData` objects or cell-level score matrices.
-
-```{eval-rst}
-.. autosummary::
-   :toctree: reference/
-   :nosignatures:
-
-   analyse
-   coexpression
-   estimate
-   contrast
-   bridge
-```
-
-## Baselines
-
-Built-in covariate-adjusted pseudobulk differential expression and CLR differential abundance
-baselines (supporting both independent donors and paired ``(1|donor)`` longitudinal designs).
+`braidlet` v1.0 exposes 6 top-level exports: {func}`~braidlet.fit`, {class}`~braidlet.Braidlet`,
+{class}`~braidlet.DonorProgrammes`, {func}`~braidlet.simulate`, `braidlet.pl`, and
+`braidlet.tl`.
 
 ```{eval-rst}
 .. autosummary::
    :toctree: reference/
    :nosignatures:
 
-   pseudobulk_de
-   differential_abundance
+   fit
+   simulate
 ```
 
-## Result containers
-
-Tidy table and model containers returned by `braidlet` workflows.
+## Model containers
 
 ```{eval-rst}
 .. autosummary::
@@ -50,43 +33,26 @@ Tidy table and model containers returned by `braidlet` workflows.
    :template: autosummary/class.rst
    :nosignatures:
 
-   Analysis
-   Coexpression
-   Contrast
+   Braidlet
    DonorProgrammes
-   InterpretationBridge
 ```
 
 ## Plotting (`bl.pl`)
 
-Headless matplotlib figures (requires `pip install 'braidlet[plot]'`). Individual helpers
-(`decomposition`, `pairing`, `contrast`, `coexpression`, `bridge`) return `(fig, source_data)`
-tuples for customization, while {func}`~braidlet.pl.all` (and `res.plot(...)`) exports
-publication-grade PDF/PNG figures alongside `source_data/*.csv`.
+Six headless matplotlib helpers (requires `pip install 'braidlet[plot]'`) operating directly on
+a {class}`~braidlet.Braidlet` object (or {class}`~braidlet.tl.BridgeResult`). Every helper
+returns a matplotlib `Figure` and optionally writes `.pdf`, `.png`, and source-data `.csv` via
+`save=...`.
 
 ```{eval-rst}
 .. autosummary::
    :toctree: reference/
    :nosignatures:
 
-   pl.decomposition
+   pl.variance
+   pl.telescoping
    pl.pairing
    pl.contrast
-   pl.coexpression
+   pl.celltypes
    pl.bridge
-   pl.all
-```
-
-## Simulation
-
-Built-in synthetic `AnnData` cohort generator covering ten ground-truth regimes
-(`composition_only`, `activity_only`, `amplify`, `buffer`, `rare`, `continuous`, `confounded`,
-`aliased`, `two_group`, and `longitudinal`).
-
-```{eval-rst}
-.. autosummary::
-   :toctree: reference/
-   :nosignatures:
-
-   simulate
 ```

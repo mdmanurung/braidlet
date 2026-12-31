@@ -20,6 +20,7 @@ SCENARIOS = (
     "aliased",
     "two_group",
     "longitudinal",
+    "hierarchical",
 )
 
 
@@ -168,6 +169,8 @@ def simulate(scenario="amplify", *, n_donors=40, cells_per_donor=120, seed=0) ->
         raise ValueError("n_donors must be an integer >= 2")
     if not isinstance(cells_per_donor, Integral) or cells_per_donor < 10:
         raise ValueError("cells_per_donor must be an integer >= 10")
+    if scenario == "hierarchical":
+        return _simulate_hierarchical(n_donors=n_donors, cells_per_donor=cells_per_donor, seed=seed)
     rng = np.random.default_rng(seed)
     counts, means, batch, stratum = _donor_design(scenario, n_donors, cells_per_donor)
     d, k = np.divmod(np.repeat(np.arange(counts.size), counts.ravel()), 3)
@@ -233,3 +236,86 @@ def simulate(scenario="amplify", *, n_donors=40, cells_per_donor=120, seed=0) ->
         },
     )
     return adata[rng.permutation(len(d))].copy()
+
+
+def _simulate_hierarchical(
+    *, n_donors: int = 40, cells_per_donor: int = 180, seed: int = 0
+) -> AnnData:
+    """Two-tier 3-lineage -> 6-subtype NB count fixture (turnover vs intrinsic + global ISG)."""
+    rng = np.random.default_rng(seed)
+    tree_defs = [
+        ("Myeloid", "CD14_Mono"),
+        ("Myeloid", "CD16_Mono"),
+        ("CD8_T", "CD8_Naive"),
+        ("CD8_T", "CD8_Eff"),
+        ("B_lineage", "B_Naive"),
+        ("B_lineage", "Plasmablast"),
+    ]
+    base_p_ctrl = np.array([0.24, 0.16, 0.18, 0.12, 0.22, 0.08], dtype=np.float64)
+    base_p_case = np.array([0.24, 0.16, 0.07, 0.23, 0.16, 0.14], dtype=np.float64)
+    # P1 = Global pan-lineage activation (+0.8 across all 6 leaves in case)
+    # P2 = Cytotoxic: high in CD8_Eff (1.8) vs CD8_Naive (0.2) -> CD8_T shift is turnover!
+    #                 plus intrinsic +0.6 in Myeloid leaves in case.
+    base_m = np.array(
+        [
+            [0.6, 0.4],
+            [0.6, 0.4],
+            [0.5, 0.2],
+            [0.5, 1.8],
+            [0.5, 0.3],
+            [0.7, 0.5],
+        ],
+        dtype=np.float64,
+    )
+    obs_rows, scores_all, weights_all = [], [], []
+    for d_i in range(n_donors):
+        is_case = d_i >= n_donors // 2
+        arm = "case" if is_case else "control"
+        batch = f"B{d_i % 2}"
+        p_d = rng.dirichlet((base_p_case if is_case else base_p_ctrl) * 40.0)
+        cnt_d = rng.multinomial(cells_per_donor, p_d)
+        xi_d = float(rng.normal(0.0, 0.35))
+        for k_i, (lin, sub) in enumerate(tree_defs):
+            nc = int(cnt_d[k_i])
+            if nc == 0:
+                continue
+            mu = base_m[k_i].copy()
+            mu[0] += xi_d + (0.75 if is_case else 0.0)
+            if is_case and lin == "Myeloid":
+                mu[1] += 0.65
+            mu = np.maximum(mu, 0.05)
+            sc = rng.gamma(2.5, 0.4, size=(nc, 2)) * mu[None, :]
+            scores_all.append(sc)
+            w_k = np.zeros((nc, 3), dtype=np.float64)
+            w_k[:, k_i // 2] = 1.0
+            weights_all.append(w_k)
+            for _ in range(nc):
+                obs_rows.append(
+                    {
+                        "donor": f"D{d_i:03d}",
+                        "lineage": lin,
+                        "identity": sub,
+                        "batch": batch,
+                        "stratum": arm,
+                    }
+                )
+    obs_df = pd.DataFrame(obs_rows)
+    scores_mat = np.vstack(scores_all)
+    w_mat = np.vstack(weights_all)
+    x_sp, loadings, markers = _counts(rng, w_mat, scores_mat)
+    obs_df.index = [f"cell_{i}" for i in range(len(obs_df))]
+    for col in ("donor", "lineage", "identity", "batch", "stratum"):
+        obs_df[col] = pd.Categorical(obs_df[col])
+    ad_h = AnnData(
+        x_sp,
+        obs=obs_df,
+        var=pd.DataFrame(index=[f"gene_{g:03d}" for g in range(x_sp.shape[1])]),
+        obsm={"true_scores": scores_mat},
+        uns={
+            "scenario": "hierarchical",
+            "true_loadings": loadings,
+            "identity_markers": markers,
+            "seed": int(seed),
+        },
+    )
+    return ad_h[rng.permutation(len(obs_df))].copy()

@@ -1,144 +1,84 @@
 # braidlet
 
-**Donor-level gene programme discovery and composition / activity / pairing variance decomposition for single-cell RNA-seq.**
+**Cell-level Tree-Structured Bilinear Hierarchical Mixed Model (Tree-BHDM) for multi-tier composition, activity, pairing, and contrast decomposition in single-cell cohorts.**
 
-`braidlet` (v0.9.0) is a NumPy/SciPy/pandas/AnnData package for **donor-level variance decomposition**, **two-group and continuous Shapley + Kitagawa–Oaxaca 3-way contrasts** (marginal-null Rademacher/Webb wild-cluster bootstrap, closed-form Satterthwaite df, and exact `pairing_cov_shift` bulk closure), **Empirical-Bayes rare-subtype shrinkage**, **composition-deconfounded donor co-variation** (within-identity depth residualization, SNR/PSD-safe correlations, jackknife FDR, identity attribution, and edge-list input), and **DE/DA/Milo/`miloDE`/`LEMUR` bridging**. See [CHANGELOG.md](CHANGELOG.md).
+`braidlet` (v1.0.0) streams raw single-cell `AnnData` (in-RAM or `backed="r"` HDF5, `4.38 GiB` peak RSS on `1.25M`-cell OneK1K vs `54.07 GiB` in v0.9.0 — a `12.3×` RAM reduction) directly without upstream pseudobulking and exposes **6 lazy-loaded top-level exports** (`fit`, `Braidlet`, `DonorProgrammes`, `simulate`, `pl`, `tl`) with **zero new core dependencies** beyond NumPy, SciPy, pandas, and AnnData.
 
-## What It Answers
+## What One `Braidlet` Fit Gives You
 
-For each gene programme and donor stratum, `braidlet` splits between-donor variance of mean cell scores into four exact, noise-corrected terms:
-
-$$V_{\text{obs}} = \text{composition} + \text{activity} + \text{interaction} + \Delta$$
-
-- **composition**: spread from donor cell-type mixtures alone, at the mean activity profile.
-- **activity**: spread from within-identity expression alone, at the mean mixture.
-- **interaction**: extra spread from mixture × activity combinations under independent pairing.
-- **Δ (pairing gap)**: difference between observed donor pairing and all $D^2$ independent mixture × profile pairings.
-
-For two-group, continuous-exposure (e.g. age, severity, longitudinal visit day), or repeated-measures comparisons, it computes a leak-free precision-weighted, covariate-adjusted, **zero-fill-free** Shapley & Kitagawa–Oaxaca 3-way split (`composition`, `activity`, `direct_ref`, `indirect_ref`, `interaction_shift`, `interaction_share`, plus `bulk_shift = total + pairing_cov_shift`) with leave-one-subject-out jackknife SEs and single-GEMM marginal-null wild-cluster bootstrap $p$-values/FDR. For gene pairs and pathways, `bl.coexpression()` extends the exact same polarized identity to **composition-deconfounded donor co-variation**:
-
-$$\operatorname{Cov}_{\text{obs}}(Y_g, Y_h) = C_{gh} + \underbrace{A^{\text{intra}}_{gh} + A^{\text{inter}}_{gh}}_{A_{gh}} + I_{gh} + \Delta_{gh}$$
-
-separating compositional Simpson's paradox ($C_{gh}$) from within-lineage co-variation ($A^{\text{intra}}_{gh}$), cross-lineage donor co-variation ($A^{\text{inter}}_{gh}$), and abundance–activity coupling ($\Delta_{gh}$).
+1. **Tier-invariant variance partitioning (`m.variance(tier="all")`)**: Exact full $L \times L$ Bayesian posterior expectation of
+   $$V_{\text{obs}} = \text{composition}\;(C) + \text{activity}\;(A) + \text{interaction}\;(I) + \text{pairing gap}\;(\Delta)$$
+   combining node-wise **Tree-Logistic-Normal (TLN)** composition with **Global + Branch + Leaf Tree-BP** activity and exogenous Level-1 sampling variance. Conserves $V_{\text{obs}}$ identically across all ontology tiers (`< 1e-12`) with exact 4-term tier transfers ($\Delta C + \Delta A + \Delta I + \Delta\Delta = 0$) and Law-of-Total-Variance `(1|batch)` BLUP adjustment (`batch_mode="adjust"`).
+2. **Zero-leakage contrasts & `P::other` frontier (`m.contrast()`)**: Walks multi-tier cell ontologies top-down by unique biological donor support into adaptive frontier $\mathcal{F}$ + explicit `P::other` residual pooling (**100% tissue mass conservation**, excluded from leaf BH-FDR). Combines strictly univariate `Z`-fitted WLS / `(1|donor)` GLS activity shifts with marginal TLN g-computation and **Louis observed-information EM score wild-cluster bootstrap** (exact `0.050–0.054` null FPR on 100 real within-Site Stephenson permutations).
+3. **Exact bottom-up branch telescoping (`m.telescoping()`)**: Recurses bottom-up from frontier $\mathcal{F}$ separating every parent shift into child intrinsic activation vs sub-lineage turnover ($\text{closure} < 10^{-15}$; exact scale-invariant quotient rule for continuous exposures).
+4. **Non-destructive 4-mode chunked annotation audit (`m.annotation_audit()`)**: Streams `16k`-row chunks (`< 29 MiB` RSS delta at `1.25M` cells) across `probs_obsm`, scalar `conf_obs`, `tier_probs_obsm`, or zero-diagonal `connectivities_obsp`, flagging bleed-fragile parent shifts without perturbing hard-tree estimates.
+5. **Unified ecosystem bridge (`m.bridge()`)**: Auto-adapts `PyDESeq2` (`dict`/`MultiIndex`), `DESeq2`, `dreamlet`, `edgeR`, `scanpy`, `crumblr` (unnamed index), `scCODA`, `propeller`, `Milo`, `miloDE`, and `LEMUR`.
 
 ## Installation
 
 Requires Python ≥ 3.10. `matplotlib` is an optional `[plot]` extra.
 
 ```bash
-pip install -e ".[plot]"   # include headless plotting suite
+pip install -e ".[plot]"   # include headless Okabe-Ito plotting suite
 pip install -e ".[dev]"    # development & testing
 ```
 
 ## Quickstart
 
-### CLI
-```bash
-# Run the built-in longitudinal or two-group demo with baselines and figures
-braidlet demo --scenario longitudinal --out results_long --baselines --plots
-braidlet demo --scenario two_group --out results_demo --baselines --plots
-
-# Analyse a real AnnData file (use --rare-identity-strategy shrink for sparse fine subtypes)
-braidlet analyse counts.h5ad \
-  --donor donor_id \
-  --stratum condition \
-  --identity-key cell_type \
-  --batch-key batch \
-  --covariates batch sex age \
-  --rare-identity-strategy shrink \
-  --species auto \
-  --baselines \
-  --plots \
-  --out results_run
-
-# Decompose a decoupler CollecTRI or LIANA edge-list CSV/TSV directly from CLI
-braidlet coexpression counts.h5ad \
-  --donor donor_id \
-  --identity-key cell_type \
-  --stratum condition \
-  --batch-key batch \
-  --pairs-csv collectri_edges.csv \
-  --plots \
-  --out results_grn
-```
-
 ### Python
 ```python
 import braidlet as bl
 
-adata = bl.simulate("two_group", n_donors=40, cells_per_donor=120, seed=0)
-res = bl.analyse(
+# 1. Fit once directly from AnnData or a backed='r' .h5ad path (extract-and-detach)
+adata = bl.simulate("hierarchical", n_donors=32, cells_per_donor=160, seed=0)
+m = bl.fit(
     adata,
     donor_key="donor",
-    stratum_key="stratum",
-    identity_key="identity",
+    identity_key=["lineage", "identity"],
     batch_key="batch",
-    covariate_keys=["batch"],
-    rare_identity_strategy="drop_donors",  # or "collapse_other" | "shrink" (within-stratum EB)
-    baselines=True,
+    scores_obsm="true_scores",
+    feature_names=("ISG_Global", "Cyto_Mixed"),
 )
-co = bl.coexpression(
-    adata,
-    list(adata.var_names[:20]),
-    donor_key="donor",
-    identity_key="identity",
-    stratum_key="stratum",
-    batch_key="batch",  # defaults to batch_mode="pool" when batch_key is set
-)
-res.write("results_run")
-co.write("results_run/coexpression")
-res.plot("results_run/figures", coexpression=co)
+
+# 2. Multi-tier variance partitioning (identical V_obs across tiers + 4-term transfer)
+vdf = m.variance(tier="all", batch_mode="adjust")
+
+# 3. Zero-leakage contrast & exact bottom-up telescoping
+con = m.contrast("stratum", ref="control", covariates=("batch",))
+tele = m.telescoping()
+
+# 4. Headless Okabe-Ito figures & offline persistence
+bl.pl.variance(m, save="figures/variance")
+bl.pl.telescoping(m, feature="Cyto_Mixed", save="figures/telescoping")
+m.save("saved_fit")   # reload offline anytime via bl.Braidlet.load("saved_fit")
 ```
 
-## Output Directory
+### CLI
+```bash
+# Synthetic 2-tier hierarchical demo with plots
+braidlet demo --scenario hierarchical --plots --out results_demo
 
-| File | Contents |
-|---|---|
-| `components.csv` | Variance terms (`_raw` and corrected), shares, $t_{U-1}$ 95% jackknife CIs for all components/shares, and exact batch-blocked permutation $p$-values (`delta_perm_p`, `delta_vs_perm`). |
-| `coverage.csv`, `retention.csv` | Donor eligibility, batch assignment, and cell-yield comparison between included and excluded donors. |
-| `donors.csv`, `profiles.csv` | Per-donor observed/standardised programme scores and per-donor-identity cell counts, fractions, and mean scores. |
-| `reference.csv`, `stratum_reference.csv` | Common and stratum-specific mean identity fractions. |
-| `support.csv`, `batch_sensitivity.csv` | `min_cells` threshold sweep and unadjusted vs donor-weighted batch-stratified decomposition (`batch_key`). |
-| `programme_checks.csv`, `genes.csv`, `gene_screen.csv`, `rank_choice.csv` | Split-half reproducibility, explained variance, species-aware technical gene QC, depth $|\rho|$, gene loadings, variance screen, and rank curve. |
-| `programmes.npz` | Persisted `DonorProgrammes` weights, scaling, and discovery pseudo-cell reference (`DonorProgrammes.load()`). |
-| `contrast/` | Precision-weighted zero-fill-free Shapley & Kitagawa–Oaxaca 3-way split (`contrast_split.csv`: `bulk_shift`, `pairing_cov_shift`, `total`, `composition`, `activity`, `direct_ref`, `indirect_ref`, `interaction_shift`, `interaction_share`), adjusted per-identity contributions (`contrast_adjusted.csv`), CLR abundance (`contrast_composition.csv`), per-identity shifts (`contrast_shift.csv`), and diagnostics (`contrast_diagnostics.json`). |
-| `coexpression/` | Optional (`co.write(...)`) composition-deconfounded bilinear donor co-variation: pair table (`coexpression_pairs.csv`), summary (`coexpression_summary.csv`), between-stratum differential co-variation (`coexpression_differential.csv`), per-stratum correlation component matrices (`matrices/*.csv`), and `coexpression_diagnostics.json`. |
-| `baselines/` | Optional (`--baselines`) pseudobulk DE (`de.csv`), CLR+Wilcoxon DA (`da.csv`), and integrated interpretation tables (`interpretation.csv`, `programme_de_overlap.csv`, `identity_de_coverage.csv`, `identity_da_bridge.csv`); external dreamlet/PyDESeq2/crumblr/Milo/`miloDE`/`LEMUR` tables attach via `res.bridge_with(...)`. |
-| `figures/` | `braidlet.pl` headless PDF/PNG suite (up to 5 figures: `decomposition`, `pairing`, `contrast`, `coexpression`, `bridge`) + `source_data/*.csv`. |
-| `diagnostics.json`, `run.json` | Settings, versions, `support_mode` (`complete_case` \| `eb_shrunk`), cross-fit correlations, warnings, CLI arguments, and optional `scored.h5ad` (`--save-h5ad`). |
+# Stream a real .h5ad file in backed='r' mode
+braidlet fit counts.h5ad \
+  --donor patient_id \
+  --identity-key pbmc_lineage author_cell_type \
+  --gene-sets signatures.gmt \
+  --batch-key Site \
+  --exposure Status \
+  --contrast-groups Healthy Covid \
+  --covariates Site sex \
+  --plots \
+  --out results_covid
+```
 
-## Real-Data Validation (`Stephenson 2021`, `TMS Spleen` & `4-Atlas PBMC Synthesis`)
+## Validation Summary (`braidlet` v1.0.0)
 
-Validated end-to-end (`braidlet 0.9.0`, single-core, `135.6s`) on Stephenson et al. (2021) COVID-19 PBMCs (**57,146 cells × 16,299 genes**, **113 independent donors**: 90 Covid, 23 Healthy, adjusted for `Site` and `sex`, plus **10 paired longitudinal `D0`/`D28` patients**), `backed="r"` Tabula Muris Senis Mouse Spleen (**3,619 cells**, **13 mice**), and three million-scale CELLxGENE PBMC atlases (**Indonesia PBMC**, **Perez SLE**, and **OneK1K** — **2,987,873 PBMCs across 1,554 independent donors** total):
-
-- **Coarse 6 PBMC lineages (`106/113` donors retained)**: Auto-rank (`10`) recovered cross-fit reproduced **P1 (Type I IFN / ISG, `repro=0.976`)**, **P2 (`0.829`)**, and **P4 (Cytotoxic effector, `0.959`)**, while auto-flagging immediate-early stress **P5** (`38.6%` IEG) as technical. In Covid ($n=85$), **P4** shows positive pairing amplification (`delta_share=+29.5%`, site-blocked `delta_perm_p=0.002`); `Healthy − Covid` contrasts are dominated by within-lineage transcriptional shifts (**P1** `direct_ref=-4.155`, **P2** `direct_ref=-1.979`, **P4** `direct_ref=-1.427`).
-- **Paired longitudinal human LMM (`D0` Acute → `D28` Convalescent, `10` paired patients, `13.7s`)**: Woodbury `(1|donor)` GLS + Webb-6 wild-cluster bootstrap resolves direct IFN transcriptional shutdown (**P1** `direct_ref=-2.071, FDR=0.024`) and combined intrinsic + compositional cytotoxic rebound (**P3** `total=+1.013, FDR=0.024`, missed by univariate paired CLR DA `0/6` hits at `FDR < 0.05`), while paired depth-adjusted co-variation isolates 3 within-lineage IFN decoupling pairs (`IRF7–OAS1`, `IFI6–MX1`, `MX1–OAS1`, all `FDR <= 0.026`).
-- **Continuous & categorical severity (`0 = Healthy → 5 = Critical`, `113` donors)**: Exact product-rule slope splitting detects within-lineage escalation in `Myeloid_Alarmin` (`activity_fdr=0.002`), joint expansion + induction in `Plasmablast` (`composition_fdr=0.048`, `activity_fdr=0.002`), and **Simpson's cancellation** in `Cytotoxic` (bulk `total_fdr=0.751`, masked by opposing activity `+0.0186/step`, `activity_fdr=0.0053` vs lymphopenia `-0.0130/step`).
-- **Sparse fine-subtype EB shrinkage (`12–42` subtypes across `4` atlases)**: Complete-case filtering discards `91.7%` of donors (`129/1,554` retained); `rare_identity_strategy="shrink"` retains **100% of donors (`1,554/1,554`)** with zero cross-stratum leakage and `100%` EB batch-sensitivity coverage.
-- **Depth-adjusted co-variation (`45` immune genes)**: Separates lineage-marker Simpson's paradox (`CD3D–CD3E` `r_C=+0.889`, `MS4A1–CD79A` `r_C=+0.930`) from intrinsic donor co-variation (`IRF7–ISG15` `r_A=+0.950`, `FOS–JUNB` `r_A=+0.854`), while quadratic depth residualization and in-fold jackknife refits eliminate all `17` spurious aging rewiring hits in OneK1K (`0` hits at `FDR < 0.05`).
+- **12 / 12 Algebraic & Statistical Unit Invariants (`U1–U12`)** and **20 / 20 Raw Gamma–Poisson NB Falsification Gates (`S1–S8`)** passed (`cov95(C/A/Δ) = 97.5–100%` at `60%` sparsity vs `45.6%` in v0.9.0; zero Level-1 endogeneity; `0%` Heywood collapse; exact matrix Tree-BP match `< 1e-10`).
+- **Real Stephenson 2021 COVID-19 (`57,146` cells, `113` donors, `6 -> 42` subtypes)**: `backed="r"` streaming in **`10.1 s` at `0.51 GiB` peak RSS**, `excluded_fraction_mass = 0.000000`, `max_telescoping_residual = 3.89e-16`, `V_obs` tier difference `2.78e-17`; rescues `Myeloid` telescoping via `Myeloid::other` (`65.7%` intrinsic / `34.3%` turnover) while resolving `CD8_T` cytotoxic (`90.8%` turnover) vs `NK` cytotoxic (`95.6%` intrinsic) and continuous severity cancellation (`bulk = +0.0026`, `comp = -0.0121`, `act = +0.0089 p = 0.018`).
+- **Real-count null calibration (`R-Null-1`, `100` within-`Site` permutations on Stephenson `6 -> 42`)**: Louis EM wild-cluster empirical FPR = **`0.050`** (`composition_p`, `activity_p`, `direct_ref_p`, `indirect_ref_p`) and **`0.054`** (`total_p`).
+- **Million-scale `backed="r"` streaming & batch adjustment (`OneK1K`: `1,248,980` cells, `981` donors, `75` pools, `6 -> 29` subtypes)**: streams in **`251.1 s`** at **`4.38 GiB` peak RSS** (vs `54.07 GiB` / `83.2 min` in v0.9.0 — **`12.3×` less RAM**, **`1.9 MiB`** detached `.save()` bundle), conserves `V_obs` across tiers to **`1.39e-17`**, and removes **`16.8–19.9%`** between-pool variance via `batch_mode="adjust"`. Chunked `annotation_audit()` achieves `100%` continuum bleed sensitivity, `0%` discrete FPR, in **`4.9 s` (`28.2 MiB` RSS delta)** at `1.25M` cells.
+- **Cross-species `backed="r"` mouse atlas (`TMS Spleen`: `13` mice, `lineage -> cell_ontology_class`, `species="auto"`)**: `11.5 s`, `0.86 GiB` RSS, `V_obs` tier diff **`0.0`**, `excluded_fraction_mass = 0.0`.
 
 ## Documentation
 
-Full hosted documentation (with model schematics and CI-executed tutorials) is available at
-**[https://mdmanurung.github.io/braidlet/](https://mdmanurung.github.io/braidlet/)**:
-
-- [docs/index.md](docs/index.md) — Documentation portal
-- [docs/installation.md](docs/installation.md) — Installation, optional extras, and backed HDF5 HPC setup
-- [docs/tutorials/index.md](docs/tutorials/index.md) — Executed quick-start and core workflow notebooks
-- [docs/user_guide/index.md](docs/user_guide/index.md) — Mathematical formulations, model schematics, math-to-code mappings, and interpretation guides
-- [docs/api/index.md](docs/api/index.md) — User API, Developer (`bl.tl`) API, Plotting (`bl.pl`), and CLI reference
-- [docs/faq.md](docs/faq.md) — Frequently asked questions
-- [docs/user_guide/background/benchmarks_and_validation.md](docs/user_guide/background/benchmarks_and_validation.md) — NB calibration, Python competitor benchmarks, and 500k backed `scran` scaling
-- [docs/user_guide/background/multi_atlas_synthesis.md](docs/user_guide/background/multi_atlas_synthesis.md) — 4-atlas PBMC synthesis (`2.99M` cells, `1,554` donors)
-- [CHANGELOG.md](CHANGELOG.md) — Version history
-
-Build the HTML documentation locally:
-
-```bash
-pip install -e ".[docs]"
-sphinx-build -W --keep-going -b html docs docs/_build/html
-```
-
-## License
-
-MIT License. See [LICENSE](LICENSE).
+Full documentation, graphical model schematics, API reference, and live-executed tutorials are published at [https://mdmanurung.github.io/braidlet/](https://mdmanurung.github.io/braidlet/).
