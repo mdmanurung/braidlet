@@ -1,6 +1,6 @@
 # Documentation
 
-`braidlet` (v1.1.0) implements a **cell-level hierarchical mixed model** for population
+`braidlet` (v1.1.1) implements a **cell-level hierarchical mixed model** for population
 single-cell RNA-seq cohorts. It streams raw `AnnData` or duck-typed `MuData` objects directly
 from memory or disk-backed `backed="r"` HDF5 files without prior pseudobulk aggregation. From a
 single `Braidlet` object, it computes multi-tier inter-donor variance partitioning,

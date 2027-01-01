@@ -2,7 +2,7 @@
 
 ## Architecture overview
 
-`braidlet` v1.1.0 exposes a frozen **6-symbol** top-level public API
+`braidlet` v1.1.1 exposes a frozen **6-symbol** top-level public API
 (`src/braidlet/__init__.py`: `fit`, `Braidlet`, `DonorProgrammes`, `simulate`, `pl`, `tl`)
 via lazy `__getattr__` loading, so `import braidlet` avoids importing `numpy`, `anndata`, or
 `matplotlib` at startup:

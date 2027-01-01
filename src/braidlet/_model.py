@@ -24,7 +24,10 @@ and blind-spots audit specs (B1-B11, Spec 1-3):
 
 from __future__ import annotations
 
+import multiprocessing as mp
+import os
 from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -1301,6 +1304,381 @@ def tree_bp_full_cov(tree: CellTypeTree, bp: TreeBPResult) -> np.ndarray:
     return v_full
 
 
+@dataclass(frozen=True)
+class _TreeLevelPlan:
+    """Precomputed bottom-up and top-down level schedule for batched Tree-BP."""
+
+    up_levels: tuple[tuple[np.ndarray, np.ndarray, np.ndarray], ...]
+    down_levels: tuple[tuple[np.ndarray, np.ndarray], ...]
+    leaf_pars: np.ndarray
+
+
+@dataclass(frozen=True)
+class _GroupBucket:
+    """Groups sharing size ``m`` with precomputed observation masks for batched Tree-BP."""
+
+    m: int
+    groups: tuple[np.ndarray, ...]
+    idx_mat: np.ndarray  # (G, m) sample indices
+    obs_g: np.ndarray  # (G, m, L) boolean observation mask
+    mask_specs: tuple[
+        tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray], ...
+    ]
+    n_obs_g: np.ndarray  # (G,) observed leaf-visit counts per group
+
+
+def _tree_level_plan(tree: CellTypeTree) -> _TreeLevelPlan:
+    """Precompute height-grouped upward and depth-grouped downward internal-node schedules."""
+    l_n = tree.n_leaves
+    m_n = tree.n_nodes
+    root = m_n - 1
+
+    # Bottom-up heights (leaves = 0; internal node = 1 + max child height).
+    height = np.zeros(m_n, dtype=np.int64)
+    for a in range(l_n, root):
+        ch = tree.children[a]
+        if len(ch) > 0:
+            height[a] = 1 + int(height[ch].max())
+
+    up_levels: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    max_h = int(height[l_n:root].max()) if root > l_n else 0
+    for h in range(1, max_h + 1):
+        nodes_h = np.array(
+            [a for a in range(l_n, root) if height[a] == h and len(tree.children[a]) > 0],
+            dtype=np.int64,
+        )
+        if len(nodes_h) == 0:
+            continue
+        ch_list: list[int] = []
+        par_pos: list[int] = []
+        for local_i, a in enumerate(nodes_h.tolist()):
+            for c in tree.children[a].tolist():
+                ch_list.append(int(c))
+                par_pos.append(local_i)
+        ch_ids = np.asarray(ch_list, dtype=np.int64)
+        inc = np.zeros((len(nodes_h), len(ch_ids)), dtype=np.float64)
+        inc[par_pos, np.arange(len(ch_ids))] = 1.0
+        up_levels.append((nodes_h, ch_ids, inc))
+
+    # Top-down depths from root (root = 0; children of root = 1; ...).
+    depth = np.zeros(m_n, dtype=np.int64)
+    for a in range(root - 1, l_n - 1, -1):
+        depth[a] = 1 + depth[int(tree.parent[a])]
+
+    down_levels: list[tuple[np.ndarray, np.ndarray]] = []
+    max_d = int(depth[l_n:root].max()) if root > l_n else 0
+    for d in range(1, max_d + 1):
+        nodes_d = np.array([a for a in range(l_n, root) if depth[a] == d], dtype=np.int64)
+        if len(nodes_d) == 0:
+            continue
+        pars_d = tree.parent[nodes_d].astype(np.int64)
+        down_levels.append((nodes_d, pars_d))
+
+    return _TreeLevelPlan(
+        up_levels=tuple(up_levels),
+        down_levels=tuple(down_levels),
+        leaf_pars=tree.parent[:l_n].astype(np.int64),
+    )
+
+
+def _build_group_buckets(
+    groups: Sequence[np.ndarray],
+    prec_obs: np.ndarray,
+) -> list[_GroupBucket]:
+    """Partition groups by identical group size ``m`` and precompute leaf observation masks."""
+    by_m: dict[int, list[np.ndarray]] = {}
+    for grp in groups:
+        g_arr = np.asarray(grp, dtype=np.int64)
+        by_m.setdefault(len(g_arr), []).append(g_arr)
+
+    buckets: list[_GroupBucket] = []
+    l_n = prec_obs.shape[1]
+    for m in sorted(by_m.keys()):
+        grp_list = by_m[m]
+        idx_mat = np.stack(grp_list, axis=0)  # (G, m)
+        p_g = prec_obs[idx_mat]  # (G, m, L)
+        obs_g = p_g > 0.0
+        n_obs_g = obs_g.sum(axis=(1, 2)).astype(np.float64)
+
+        p_gl = np.transpose(p_g, (0, 2, 1)).reshape(-1, m)  # (G*L, m)
+        obs_gl = np.transpose(obs_g, (0, 2, 1)).reshape(-1, m)  # (G*L, m)
+
+        mask_specs: list[
+            tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+        ] = []
+        any_obs = obs_gl.any(axis=1)
+        all_obs = obs_gl.all(axis=1)
+
+        if all_obs.any():
+            sub_flat = np.flatnonzero(all_obs)
+            obs_idx = np.arange(m, dtype=np.int64)
+            v_o = 1.0 / p_gl[sub_flat]
+            mask_specs.append(
+                (
+                    sub_flat,
+                    sub_flat // l_n,
+                    sub_flat % l_n,
+                    obs_idx,
+                    v_o,
+                    np.sum(np.log(v_o), axis=1),
+                )
+            )
+
+        partial_flat = np.flatnonzero(any_obs & (~all_obs))
+        if len(partial_flat) > 0:
+            part_obs = obs_gl[partial_flat]
+            if m <= 62:
+                bit_weights = np.uint64(1) << np.arange(m, dtype=np.uint64)
+                codes = (part_obs.astype(np.uint64) * bit_weights[None, :]).sum(axis=1)
+                uniq_codes, inv = np.unique(codes, return_inverse=True)
+                for u_i in range(len(uniq_codes)):
+                    loc = np.flatnonzero(inv == u_i)
+                    sub_flat = partial_flat[loc]
+                    obs_idx = np.flatnonzero(part_obs[loc[0]]).astype(np.int64)
+                    v_o = 1.0 / p_gl[sub_flat][:, obs_idx]
+                    mask_specs.append(
+                        (
+                            sub_flat,
+                            sub_flat // l_n,
+                            sub_flat % l_n,
+                            obs_idx,
+                            v_o,
+                            np.sum(np.log(v_o), axis=1),
+                        )
+                    )
+            else:
+                key_map: dict[bytes, list[int]] = {}
+                for pos_i, row in enumerate(part_obs):
+                    key_map.setdefault(row.tobytes(), []).append(pos_i)
+                for loc_list in key_map.values():
+                    loc = np.asarray(loc_list, dtype=np.int64)
+                    sub_flat = partial_flat[loc]
+                    obs_idx = np.flatnonzero(part_obs[loc[0]]).astype(np.int64)
+                    v_o = 1.0 / p_gl[sub_flat][:, obs_idx]
+                    mask_specs.append(
+                        (
+                            sub_flat,
+                            sub_flat // l_n,
+                            sub_flat % l_n,
+                            obs_idx,
+                            v_o,
+                            np.sum(np.log(v_o), axis=1),
+                        )
+                    )
+
+        buckets.append(
+            _GroupBucket(
+                m=m,
+                groups=tuple(grp_list),
+                idx_mat=idx_mat,
+                obs_g=obs_g,
+                mask_specs=tuple(mask_specs),
+                n_obs_g=n_obs_g,
+            )
+        )
+    return buckets
+
+
+def _tree_bp_grouped_batch(
+    tree: CellTypeTree,
+    plan: _TreeLevelPlan,
+    bucket: _GroupBucket,
+    r_rhs: np.ndarray,
+    omega_sq: np.ndarray,
+    tau_sq: np.ndarray,
+    rho: float,
+    *,
+    need_cov: bool = True,
+    need_diff_res: bool = False,
+) -> dict[str, np.ndarray]:
+    """Batched variance-form matrix Tree-BP across ``G`` equal-sized groups and ``K`` RHS.
+
+    Factorizes the tree once per ``(bucket, omega_sq, tau_sq, rho)`` and solves all ``K``
+    right-hand sides simultaneously (e.g., ``r_g`` plus ``m`` Woodbury basis columns
+    ``U_k = e_k gamma^T``), skipping covariance smoother passes when ``need_cov=False``.
+    """
+    g_n, m, l_n, k_rhs = r_rhs.shape
+    m_n = tree.n_nodes
+    eye_m = np.eye(m, dtype=np.float64)
+    r_corr = (1.0 - rho) * eye_m + rho * np.ones((m, m), dtype=np.float64)
+
+    r_safe = np.where(bucket.obs_g[..., None], r_rhs, 0.0)
+    r_safe_gl = np.transpose(r_safe, (0, 2, 1, 3))  # (G, L, m, K)
+
+    # Upward leaf pass in variance form M_O = diag(v_O) + T_{OO}.
+    alpha_flat = np.zeros((g_n * l_n, m, m), dtype=np.float64)
+    imf_flat = np.zeros((g_n * l_n, m, m), dtype=np.float64)
+    if need_cov:
+        t_all = tau_sq[:, None, None] * r_corr[None, :, :]  # (L, m, m)
+        fq_flat = np.broadcast_to(t_all[None, :, :, :], (g_n, l_n, m, m)).reshape(-1, m, m).copy()
+    else:
+        fq_flat = None
+    logdet = np.zeros(g_n, dtype=np.float64)
+    logdet_v = np.zeros(g_n, dtype=np.float64)
+
+    for sub_flat, g_sub, l_sub, obs_idx, v_o, sum_log_v_o in bucket.mask_specs:
+        k_o = len(obs_idx)
+        tau_sub = tau_sq[l_sub]
+        if k_o == m:
+            t_oo = tau_sub[:, None, None] * r_corr[None, :, :]
+            m_o = t_oo.copy()
+            diag_k = np.arange(m)
+            m_o[:, diag_k, diag_k] += v_o
+            sign, ld_v = np.linalg.slogdet(m_o)
+            pos_s = sign > 0
+            if pos_s.any():
+                np.add.at(logdet_v, g_sub[pos_s], ld_v[pos_s])
+                np.add.at(logdet, g_sub[pos_s], ld_v[pos_s] - sum_log_v_o[pos_s])
+            m_o_inv = np.linalg.solve(m_o, np.broadcast_to(eye_m, m_o.shape))
+            m_o_inv = 0.5 * (m_o_inv + np.swapaxes(m_o_inv, -1, -2))
+            alpha_flat[sub_flat] = m_o_inv
+            t_alpha = t_oo @ m_o_inv
+            imf_flat[sub_flat] = t_alpha
+            if fq_flat is not None:
+                fq_sub = t_oo - t_alpha @ t_oo
+                fq_flat[sub_flat] = 0.5 * (fq_sub + np.swapaxes(fq_sub, -1, -2))
+        else:
+            r_oo = r_corr[np.ix_(obs_idx, obs_idx)]
+            t_oo = tau_sub[:, None, None] * r_oo[None, :, :]
+            m_o = t_oo.copy()
+            diag_k = np.arange(k_o)
+            m_o[:, diag_k, diag_k] += v_o
+            sign, ld_v = np.linalg.slogdet(m_o)
+            pos_s = sign > 0
+            if pos_s.any():
+                np.add.at(logdet_v, g_sub[pos_s], ld_v[pos_s])
+                np.add.at(logdet, g_sub[pos_s], ld_v[pos_s] - sum_log_v_o[pos_s])
+            eye_ko = np.eye(k_o, dtype=np.float64)
+            m_o_inv = np.linalg.solve(m_o, np.broadcast_to(eye_ko, m_o.shape))
+            m_o_inv = 0.5 * (m_o_inv + np.swapaxes(m_o_inv, -1, -2))
+
+            a_sub = np.zeros((len(sub_flat), m, m), dtype=np.float64)
+            a_sub[:, obs_idx[:, None], obs_idx[None, :]] = m_o_inv
+            alpha_flat[sub_flat] = a_sub
+
+            t_col = tau_sub[:, None, None] * r_corr[:, obs_idx][None, :, :]  # (N_sub, m, k_o)
+            t_alpha = t_col @ m_o_inv
+            imf_sub = np.zeros((len(sub_flat), m, m), dtype=np.float64)
+            imf_sub[:, :, obs_idx] = t_alpha
+            imf_flat[sub_flat] = imf_sub
+
+            if fq_flat is not None:
+                t_full = tau_sub[:, None, None] * r_corr[None, :, :]
+                fq_sub = t_full - t_alpha @ np.swapaxes(t_col, -1, -2)
+                fq_flat[sub_flat] = 0.5 * (fq_sub + np.swapaxes(fq_sub, -1, -2))
+
+    alpha = np.zeros((g_n, m_n, m, m), dtype=np.float64)
+    h_msg = np.zeros((g_n, m_n, m, k_rhs), dtype=np.float64)
+    h_in = np.zeros((g_n, m_n, m, k_rhs), dtype=np.float64)
+    f_node = np.broadcast_to(eye_m, (g_n, m_n, m, m)).copy()
+
+    alpha_lf = alpha_flat.reshape(g_n, l_n, m, m)
+    imf_lf = imf_flat.reshape(g_n, l_n, m, m)
+    alpha[:, :l_n] = alpha_lf
+    h_msg[:, :l_n] = alpha_lf @ r_safe_gl
+    if need_cov or need_diff_res:
+        f_node[:, :l_n] = eye_m[None, None, :, :] - imf_lf
+
+    # Upward internal pass: batched by tree height level.
+    mm = m * m
+    mk = m * k_rhs
+    for nodes_h, ch_ids, inc in plan.up_levels:
+        n_h = len(nodes_h)
+        a_ch = alpha[:, ch_ids].reshape(g_n, len(ch_ids), mm)
+        a_sum = (inc @ a_ch).reshape(g_n, n_h, m, m)
+        h_ch = h_msg[:, ch_ids].reshape(g_n, len(ch_ids), mk)
+        h_sum = (inc @ h_ch).reshape(g_n, n_h, m, k_rhs)
+        h_in[:, nodes_h] = h_sum
+
+        om_h = omega_sq[nodes_h]
+        pos_m = om_h > 0.0
+        if pos_m.any():
+            p_nodes = nodes_h[pos_m]
+            q_pos = om_h[pos_m, None, None] * r_corr[None, :, :]  # (n_pos, m, m)
+            a_pos = a_sum[:, pos_m]
+            h_pos = h_sum[:, pos_m]
+            mat = eye_m[None, None, :, :] + q_pos[None, :, :, :] @ a_pos
+            sign, ld = np.linalg.slogdet(mat)
+            ld_ok = np.where(sign > 0, ld, 0.0).sum(axis=1)
+            logdet += ld_ok
+            logdet_v += ld_ok
+            f_pos = np.linalg.solve(mat, np.broadcast_to(eye_m, mat.shape))
+            f_node[:, p_nodes] = f_pos
+            a_out = a_pos @ f_pos
+            alpha[:, p_nodes] = 0.5 * (a_out + np.swapaxes(a_out, -1, -2))
+            h_msg[:, p_nodes] = np.swapaxes(f_pos, -1, -2) @ h_pos
+        if (~pos_m).any():
+            z_nodes = nodes_h[~pos_m]
+            alpha[:, z_nodes] = a_sum[:, ~pos_m]
+            h_msg[:, z_nodes] = h_sum[:, ~pos_m]
+
+    # Downward RTS smoother pass: batched by depth from root.
+    s_mean = np.zeros((g_n, m_n, m, k_rhs), dtype=np.float64)
+    if need_cov:
+        s_var = np.zeros((g_n, m_n, m, m), dtype=np.float64)
+        eta_hat = np.zeros((g_n, m_n, m, k_rhs), dtype=np.float64)
+        eta_var = np.zeros((g_n, m_n, m, m), dtype=np.float64)
+    else:
+        s_var = eta_hat = eta_var = None
+
+    for nodes_d, pars_d in plan.down_levels:
+        f_d = f_node[:, nodes_d]
+        m_p = s_mean[:, pars_d]
+        om_d = omega_sq[nodes_d]
+        fq_d = f_d @ (om_d[:, None, None] * r_corr[None, :, :])[None, :, :, :]
+        m_d = f_d @ m_p + fq_d @ h_in[:, nodes_d]
+        s_mean[:, nodes_d] = m_d
+        if need_cov:
+            assert s_var is not None and eta_hat is not None and eta_var is not None
+            v_p = s_var[:, pars_d]
+            v_d = fq_d + f_d @ v_p @ np.swapaxes(f_d, -1, -2)
+            s_var[:, nodes_d] = 0.5 * (v_d + np.swapaxes(v_d, -1, -2))
+            eta_hat[:, nodes_d] = m_d - m_p
+            imf_d = eye_m[None, None, :, :] - f_d
+            ve_d = fq_d + imf_d @ v_p @ np.swapaxes(imf_d, -1, -2)
+            eta_var[:, nodes_d] = 0.5 * (ve_d + np.swapaxes(ve_d, -1, -2))
+
+    m_p_lf = s_mean[:, plan.leaf_pars]  # (G, L, m, K)
+    resid_lf = r_safe_gl - m_p_lf
+    p_resid_gl = alpha_lf @ resid_lf
+    p_resid = np.transpose(p_resid_gl, (0, 2, 1, 3))  # (G, m, L, K)
+
+    out: dict[str, np.ndarray] = {
+        "logdet": logdet,
+        "logdet_v": logdet_v,
+        "p_resid": p_resid,
+    }
+    if need_cov:
+        assert (
+            s_var is not None
+            and eta_hat is not None
+            and eta_var is not None
+            and fq_flat is not None
+        )
+        fq_lf = fq_flat.reshape(g_n, l_n, m, m)
+        s_mean_lf = m_p_lf + imf_lf @ resid_lf
+        s_mean[:, :l_n] = s_mean_lf
+        v_p_lf = s_var[:, plan.leaf_pars]
+        f_lf = f_node[:, :l_n]
+        v_lf = fq_lf + f_lf @ v_p_lf @ np.swapaxes(f_lf, -1, -2)
+        s_var[:, :l_n] = 0.5 * (v_lf + np.swapaxes(v_lf, -1, -2))
+        delta_hat = s_mean_lf - m_p_lf
+        vd_lf = fq_lf + imf_lf @ v_p_lf @ np.swapaxes(imf_lf, -1, -2)
+        delta_var = 0.5 * (vd_lf + np.swapaxes(vd_lf, -1, -2))
+        out["s_mean"] = s_mean
+        out["s_var"] = s_var
+        out["eta_hat"] = eta_hat
+        out["eta_var"] = eta_var
+        out["delta_hat"] = delta_hat
+        out["delta_var"] = delta_var
+        out["f_node"] = f_node
+    if need_diff_res:
+        r_raw_gl = np.transpose(r_rhs, (0, 2, 1, 3))
+        diff_res_gl = f_node[:, :l_n] @ (r_raw_gl - m_p_lf)
+        out["diff_res"] = np.transpose(diff_res_gl, (0, 2, 1, 3))  # (G, m, L, K)
+    return out
+
+
 def tree_bp_solve_grouped(
     tree: CellTypeTree,
     r_obs_g: np.ndarray,
@@ -1315,134 +1693,33 @@ def tree_bp_solve_grouped(
     ``R_m(rho) = (1 - rho) I_m + rho 1 1^T`` and arbitrary missing leaves ``prec_obs_g == 0``.
     """
     m, l_n = r_obs_g.shape
-    m_n = tree.n_nodes
-    obs_g = prec_obs_g > 0.0
-    r_safe = np.where(obs_g, r_obs_g, 0.0)
-    eye_m = np.eye(m, dtype=np.float64)
-    r_corr = (1.0 - rho) * eye_m + rho * np.ones((m, m), dtype=np.float64)
-
-    alpha = np.zeros((m_n, m, m), dtype=np.float64)
-    h_msg = np.zeros((m_n, m), dtype=np.float64)
-    a_in = np.zeros((m_n, m, m), dtype=np.float64)
-    h_in = np.zeros((m_n, m), dtype=np.float64)
-    f_node = np.broadcast_to(eye_m, (m_n, m, m)).copy()
-    imf_lf = np.zeros((l_n, m, m), dtype=np.float64)
-    fq_lf = np.zeros((l_n, m, m), dtype=np.float64)
-    logdet = 0.0
-    logdet_v = 0.0
-
-    # Upward pass: leaves 0..L-1 in variance form M_O = diag(v_O) + T_{OO} (SPD even at v_O -> 0).
-    for c in range(l_n):
-        p_c = prec_obs_g[:, c]
-        t_c = float(tau_sq[c]) * r_corr
-        obs_idx = np.flatnonzero(p_c > 0.0)
-        if len(obs_idx) == 0:
-            fq_lf[c] = t_c
-            continue
-        v_o = 1.0 / p_c[obs_idx]
-        t_oo = t_c[np.ix_(obs_idx, obs_idx)]
-        m_o = t_oo.copy()
-        m_o[np.arange(len(obs_idx)), np.arange(len(obs_idx))] += v_o
-        sign, ld_v = np.linalg.slogdet(m_o)
-        if sign > 0:
-            logdet_v += float(ld_v)
-            logdet += float(ld_v) - float(np.sum(np.log(v_o)))
-        m_o_inv = np.linalg.solve(m_o, np.eye(len(obs_idx), dtype=np.float64))
-        m_o_inv = 0.5 * (m_o_inv + m_o_inv.T)
-        a_c = np.zeros((m, m), dtype=np.float64)
-        a_c[np.ix_(obs_idx, obs_idx)] = m_o_inv
-        alpha[c] = a_c
-        t_alpha = t_c[:, obs_idx] @ m_o_inv  # (m, |O|)
-        imf_c = np.zeros((m, m), dtype=np.float64)
-        imf_c[:, obs_idx] = t_alpha
-        imf_lf[c] = imf_c
-        f_c = eye_m - imf_c
-        f_node[c] = f_c
-        fq_c = t_c - t_alpha @ t_c[obs_idx, :]
-        fq_lf[c] = 0.5 * (fq_c + fq_c.T)
-        h_msg[c] = a_c @ r_safe[:, c]
-
-    # Upward pass: internal nodes L..M-1
-    for a in range(l_n, m_n):
-        ch = tree.children[a]
-        if len(ch) == 0:
-            continue
-        a_sum = alpha[ch].sum(axis=0)
-        h_sum = h_msg[ch].sum(axis=0)
-        a_in[a] = a_sum
-        h_in[a] = h_sum
-        if a < m_n - 1:
-            om = float(omega_sq[a])
-            if om > 0.0:
-                q_a = om * r_corr
-                mat = eye_m + q_a @ a_sum
-                sign, ld = np.linalg.slogdet(mat)
-                if sign > 0:
-                    logdet += float(ld)
-                    logdet_v += float(ld)
-                f_a = np.linalg.solve(mat, eye_m)
-                f_node[a] = f_a
-                a_out = a_sum @ f_a
-                alpha[a] = 0.5 * (a_out + a_out.T)
-                h_msg[a] = f_a.T @ h_sum
-            else:
-                alpha[a] = a_sum
-                h_msg[a] = h_sum
-
-    # Downward RTS smoother pass: root -> internal -> leaves
-    s_mean = np.zeros((m_n, m), dtype=np.float64)
-    s_var = np.zeros((m_n, m, m), dtype=np.float64)
-    eta_hat = np.zeros((m_n, m), dtype=np.float64)
-    eta_var = np.zeros((m_n, m, m), dtype=np.float64)
-
-    for a in range(m_n - 2, l_n - 1, -1):
-        par = int(tree.parent[a])
-        om = float(omega_sq[a])
-        f_a = f_node[a]
-        m_p = s_mean[par]
-        v_p = s_var[par]
-        fq_a = f_a @ (om * r_corr) if om > 0.0 else np.zeros((m, m), dtype=np.float64)
-        s_mean[a] = f_a @ m_p + fq_a @ h_in[a]
-        v_a = fq_a + f_a @ v_p @ f_a.T
-        s_var[a] = 0.5 * (v_a + v_a.T)
-        eta_hat[a] = s_mean[a] - m_p
-        imf = eye_m - f_a
-        ve = fq_a + imf @ v_p @ imf.T
-        eta_var[a] = 0.5 * (ve + ve.T)
-
-    delta_hat = np.zeros((l_n, m), dtype=np.float64)
-    delta_var = np.zeros((l_n, m, m), dtype=np.float64)
-    p_resid = np.zeros((m, l_n), dtype=np.float64)
-    diff_res = np.zeros((m, l_n), dtype=np.float64)
-    for c in range(l_n):
-        par = int(tree.parent[c])
-        f_c = f_node[c]
-        imf_c = imf_lf[c]
-        fq_c = fq_lf[c]
-        m_p = s_mean[par]
-        v_p = s_var[par]
-        s_mean[c] = m_p + imf_c @ (r_safe[:, c] - m_p)
-        v_c = fq_c + f_c @ v_p @ f_c.T
-        s_var[c] = 0.5 * (v_c + v_c.T)
-        delta_hat[c] = s_mean[c] - m_p
-        vd = fq_c + imf_c @ v_p @ imf_c.T
-        delta_var[c] = 0.5 * (vd + vd.T)
-        p_resid[:, c] = alpha[c] @ (r_safe[:, c] - m_p)
-        diff_res[:, c] = f_c @ (r_obs_g[:, c] - m_p)
-
+    plan = _tree_level_plan(tree)
+    bucket = _build_group_buckets([np.arange(m, dtype=np.int64)], prec_obs_g)[0]
+    res = _tree_bp_grouped_batch(
+        tree,
+        plan,
+        bucket,
+        r_obs_g[None, :, :, None],
+        omega_sq,
+        tau_sq,
+        rho,
+        need_cov=True,
+        need_diff_res=True,
+    )
+    s_mean = res["s_mean"][0, :, :, 0]
     return TreeBPGroupedResult(
         mu_hat=s_mean[:l_n].T.copy(),
         s_mean=s_mean,
-        s_var=s_var,
-        eta_hat=eta_hat,
-        eta_var=eta_var,
-        delta_hat=delta_hat,
-        delta_var=delta_var,
-        f_node=f_node,
-        logdet=logdet,
-        logdet_v=logdet_v,
-        p_resid=p_resid,
-        diff_res=diff_res,
+        s_var=res["s_var"][0],
+        eta_hat=res["eta_hat"][0, :, :, 0],
+        eta_var=res["eta_var"][0],
+        delta_hat=res["delta_hat"][0, :, :, 0],
+        delta_var=res["delta_var"][0],
+        f_node=res["f_node"][0],
+        logdet=float(res["logdet"][0]),
+        logdet_v=float(res["logdet_v"][0]),
+        p_resid=res["p_resid"][0, :, :, 0],
+        diff_res=res["diff_res"][0, :, :, 0],
     )
 
 
@@ -1851,8 +2128,21 @@ def _fit_activity_em_grouped(
     )
     rho = 0.25 if warm_rho is None else float(np.clip(warm_rho, 0.0, 0.92))
     tau0_sq = _leaf_chung_barrier(y_safe, prec_obs, tau_sq)
-    n_obs_s = obs_mask.sum(axis=1).astype(np.float64)
-    multi_groups = [grp for grp in groups if len(grp) >= 2]
+    plan = _tree_level_plan(tree)
+    buckets = _build_group_buckets(groups, prec_obs)
+    multi_buckets = [b for b in buckets if b.m >= 2]
+    valid_branch_idx = np.flatnonzero(valid_branch[l_n : m_n - 1]) + l_n
+
+    def _pack_rhs(r_b: np.ndarray, gam_cur: np.ndarray, m: int) -> np.ndarray:
+        """Stack ``r_g`` and ``m`` Woodbury basis columns ``U_k = e_k gamma^T``."""
+        g_b = r_b.shape[0]
+        if not use_global:
+            return r_b[:, :, :, None]
+        rhs = np.zeros((g_b, m, l_n, 1 + m), dtype=np.float64)
+        rhs[:, :, :, 0] = r_b
+        idx_k = np.arange(m)
+        rhs[:, idx_k, :, 1 + idx_k] = gam_cur[None, :]
+        return rhs
 
     def _ecme_optimize_rho(
         r_cur: np.ndarray,
@@ -1866,39 +2156,43 @@ def _fit_activity_em_grouped(
         groups with ``m >= 2``, eliminating EM missing-information drag when branches
         or leaves sit near zero variance while guaranteeing monotone ``pen_ll``.
         """
-        if not multi_groups:
+        if not multi_buckets:
             return 0.0
+
+        packed = [(b, _pack_rhs(r_cur[b.idx_mat], gam_cur, b.m)) for b in multi_buckets]
 
         def _neg_marg_ll(r_val: float) -> float:
             tot = 0.0
-            for grp in multi_groups:
-                m = len(grp)
-                r_g = r_cur[grp]
-                p_g = prec_obs[grp]
-                bp = tree_bp_solve_grouped(tree, r_g, p_g, om_cur, tau_cur, r_val)
+            for b, rhs_b in packed:
+                m = b.m
+                bp = _tree_bp_grouped_batch(
+                    tree, plan, b, rhs_b, om_cur, tau_cur, r_val, need_cov=False
+                )
+                p_res_r = bp["p_resid"][:, :, :, 0]
+                r_b = rhs_b[:, :, :, 0]
                 if use_global:
                     eye_m = np.eye(m, dtype=np.float64)
                     r_corr = (1.0 - r_val) * eye_m + r_val * np.ones((m, m), dtype=np.float64)
-                    p_res_u = np.zeros((m, m, l_n), dtype=np.float64)
-                    for k in range(m):
-                        u_k = np.zeros((m, l_n), dtype=np.float64)
-                        u_k[k, :] = gam_cur
-                        bp_uk = tree_bp_solve_grouped(tree, u_k, p_g, om_cur, tau_cur, r_val)
-                        p_res_u[k] = bp_uk.p_resid
-                    c_mat = np.einsum("c,jkc->kj", gam_cur, p_res_u)
-                    c_mat = 0.5 * (c_mat + c_mat.T)
-                    mat_xi = eye_m + c_mat @ r_corr
+                    p_res_u = np.transpose(bp["p_resid"][:, :, :, 1:], (0, 3, 1, 2))  # (G, m, m, L)
+                    c_mat = np.einsum("c,gjkc->gkj", gam_cur, p_res_u)
+                    c_mat = 0.5 * (c_mat + np.swapaxes(c_mat, -1, -2))
+                    mat_xi = eye_m[None, :, :] + c_mat @ r_corr[None, :, :]
                     sign_x, ld_x = np.linalg.slogdet(mat_xi)
-                    if sign_x <= 0:
+                    if np.any(sign_x <= 0):
                         return 1e30
-                    v_xi = r_corr @ np.linalg.solve(mat_xi, eye_m)
-                    rhs_xi = np.einsum("c,kc->k", gam_cur, bp.p_resid)
-                    xi_g = v_xi @ rhs_xi
-                    quad = max(float(np.sum(r_g * bp.p_resid)) - float(xi_g @ rhs_xi), 0.0)
-                    tot += 0.5 * (bp.logdet_v + float(ld_x) + quad)
+                    v_xi = r_corr[None, :, :] @ np.linalg.solve(
+                        mat_xi, np.broadcast_to(eye_m, mat_xi.shape)
+                    )
+                    rhs_xi = np.einsum("c,gkc->gk", gam_cur, p_res_r)
+                    xi_g = np.einsum("gij,gj->gi", v_xi, rhs_xi)
+                    quad = np.maximum(
+                        np.sum(r_b * p_res_r, axis=(1, 2)) - np.sum(xi_g * rhs_xi, axis=1),
+                        0.0,
+                    )
+                    tot += 0.5 * float(np.sum(bp["logdet_v"] + ld_x + quad))
                 else:
-                    quad = max(float(np.sum(r_g * bp.p_resid)), 0.0)
-                    tot += 0.5 * (bp.logdet_v + quad)
+                    quad = np.maximum(np.sum(r_b * p_res_r, axis=(1, 2)), 0.0)
+                    tot += 0.5 * float(np.sum(bp["logdet_v"] + quad))
             return tot
 
         q0 = _neg_marg_ll(0.0)
@@ -1931,90 +2225,94 @@ def _fit_activity_em_grouped(
         a11 = 0.0
         b0 = np.zeros(l_n, dtype=np.float64)
         b1 = np.zeros(l_n, dtype=np.float64)
-        # Store per-group posteriors needed for M-step.
+        # Store per-bucket posteriors needed for M-step.
         delta_posts: list[
             tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]
         ] = []
 
-        for grp in groups:
-            m = len(grp)
-            r_g = r_obs[grp]
-            p_g = prec_obs[grp]
+        for b in buckets:
+            m = b.m
+            g_b = len(b.groups)
+            r_b = r_obs[b.idx_mat]  # (G, m, L)
             eye_m = np.eye(m, dtype=np.float64)
             r_corr = (1.0 - rho) * eye_m + rho * np.ones((m, m), dtype=np.float64)
             c_inv = -rho / (omr * (omr + m * rho))
             k_g = (1.0 / omr) * eye_m + c_inv * np.ones((m, m), dtype=np.float64)
 
-            bp_r = tree_bp_solve_grouped(tree, r_g, p_g, omega_sq, tau_sq, rho)
-            if use_global:
-                # Solve m basis columns U_k = e_k * gamma^T via variance-form matrix Tree-BP.
-                p_res_u = np.zeros((m, m, l_n), dtype=np.float64)  # (k, r, c)
-                eta_u = np.zeros((m, m_n, m), dtype=np.float64)  # (k, node, r)
-                del_u = np.zeros((m, l_n, m), dtype=np.float64)  # (k, leaf, r)
-                for k in range(m):
-                    u_k = np.zeros((m, l_n), dtype=np.float64)
-                    u_k[k, :] = gamma
-                    bp_uk = tree_bp_solve_grouped(tree, u_k, p_g, omega_sq, tau_sq, rho)
-                    p_res_u[k] = bp_uk.p_resid
-                    eta_u[k] = bp_uk.eta_hat
-                    del_u[k] = bp_uk.delta_hat
-                # C_g[k, j] = sum_c gamma_c * (P_g (U_j - mu_{U_j}))[k, c]
-                c_mat = np.einsum("c,jkc->kj", gamma, p_res_u)
-                c_mat = 0.5 * (c_mat + c_mat.T)
-                mat_xi = eye_m + c_mat @ r_corr
-                sign_x, ld_x = np.linalg.slogdet(mat_xi)
-                ld_xi = float(ld_x) if sign_x > 0 else 0.0
-                v_xi = r_corr @ np.linalg.solve(mat_xi, eye_m)
-                v_xi = 0.5 * (v_xi + v_xi.T)
-                rhs_xi = np.einsum("c,kc->k", gamma, bp_r.p_resid)
-                xi_g = v_xi @ rhs_xi
+            rhs_b = _pack_rhs(r_b, gamma, m)
+            bp = _tree_bp_grouped_batch(
+                tree, plan, b, rhs_b, omega_sq, tau_sq, rho, need_cov=True, need_diff_res=False
+            )
+            p_res_r = bp["p_resid"][:, :, :, 0]
+            eta_hat_r = bp["eta_hat"][:, :, :, 0]
+            del_hat_r = bp["delta_hat"][:, :, :, 0]
 
-                eta_hat_g = bp_r.eta_hat - np.einsum("k,kar->ar", xi_g, eta_u)
-                eta_var_g = bp_r.eta_var + np.einsum("kar,kj,jas->ars", eta_u, v_xi, eta_u)
-                del_hat_g = bp_r.delta_hat - np.einsum("k,kcr->cr", xi_g, del_u)
-                del_var_g = bp_r.delta_var + np.einsum("kcr,kj,jcs->crs", del_u, v_xi, del_u)
-                quad_g = max(float(np.sum(r_g * bp_r.p_resid)) - float(xi_g @ rhs_xi), 0.0)
-                ll += -0.5 * (
-                    float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi) + bp_r.logdet_v + ld_xi + quad_g
+            if use_global:
+                p_res_u = np.transpose(bp["p_resid"][:, :, :, 1:], (0, 3, 1, 2))  # (G, m, m, L)
+                eta_u = np.transpose(bp["eta_hat"][:, :, :, 1:], (0, 3, 1, 2))  # (G, m, M, m)
+                del_u = np.transpose(bp["delta_hat"][:, :, :, 1:], (0, 3, 1, 2))  # (G, m, L, m)
+
+                c_mat = np.einsum("c,gjkc->gkj", gamma, p_res_u)
+                c_mat = 0.5 * (c_mat + np.swapaxes(c_mat, -1, -2))
+                mat_xi = eye_m[None, :, :] + c_mat @ r_corr[None, :, :]
+                sign_x, ld_x = np.linalg.slogdet(mat_xi)
+                ld_xi = np.where(sign_x > 0, ld_x, 0.0)
+                v_xi = r_corr[None, :, :] @ np.linalg.solve(
+                    mat_xi, np.broadcast_to(eye_m, mat_xi.shape)
+                )
+                v_xi = 0.5 * (v_xi + np.swapaxes(v_xi, -1, -2))
+                rhs_xi = np.einsum("c,gkc->gk", gamma, p_res_r)
+                xi_g = np.einsum("gij,gj->gi", v_xi, rhs_xi)
+
+                eta_hat_g = eta_hat_r - np.einsum("gk,gkar->gar", xi_g, eta_u)
+                eta_var_g = bp["eta_var"] + np.einsum("gkar,gkj,gjas->gars", eta_u, v_xi, eta_u)
+                del_hat_g = del_hat_r - np.einsum("gk,gkcr->gcr", xi_g, del_u)
+                del_var_g = bp["delta_var"] + np.einsum("gkcr,gkj,gjcs->gcrs", del_u, v_xi, del_u)
+                quad_g = np.maximum(
+                    np.sum(r_b * p_res_r, axis=(1, 2)) - np.sum(xi_g * rhs_xi, axis=1),
+                    0.0,
+                )
+                ll += -0.5 * float(
+                    np.sum(b.n_obs_g * np.log(2.0 * np.pi) + bp["logdet_v"] + ld_xi + quad_g)
                 )
             else:
-                xi_g = np.zeros(m, dtype=np.float64)
-                v_xi = r_corr
-                eta_hat_g = bp_r.eta_hat
-                eta_var_g = bp_r.eta_var
-                del_hat_g = bp_r.delta_hat
-                del_var_g = bp_r.delta_var
+                xi_g = np.zeros((g_b, m), dtype=np.float64)
+                v_xi = np.broadcast_to(r_corr, (g_b, m, m))
+                eta_hat_g = eta_hat_r
+                eta_var_g = bp["eta_var"]
+                del_hat_g = del_hat_r
+                del_var_g = bp["delta_var"]
                 del_u = None
-                quad_g = max(float(np.sum(r_g * bp_r.p_resid)), 0.0)
-                ll += -0.5 * (
-                    float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi) + bp_r.logdet_v + quad_g
+                quad_g = np.maximum(np.sum(r_b * p_res_r, axis=(1, 2)), 0.0)
+                ll += -0.5 * float(
+                    np.sum(b.n_obs_g * np.log(2.0 * np.pi) + bp["logdet_v"] + quad_g)
                 )
 
-            # Accumulate M-step sufficient statistics.
-            for a in range(l_n, m_n - 1):
-                if valid_branch[a]:
-                    s_ea = np.outer(eta_hat_g[a], eta_hat_g[a]) + eta_var_g[a]
-                    eta_ss[a] += float(np.einsum("rs,rs->", k_g, s_ea))
+            # Accumulate M-step sufficient statistics across all groups in bucket.
+            if len(valid_branch_idx) > 0:
+                eh_v = eta_hat_g[:, valid_branch_idx]  # (G, n_v, m)
+                ev_v = eta_var_g[:, valid_branch_idx]  # (G, n_v, m, m)
+                s_ea = np.einsum("gar,gas->gars", eh_v, eh_v) + ev_v
+                eta_ss[valid_branch_idx] += np.einsum("rs,gars->a", k_g, s_ea)
 
             ones_k = k_g.sum(axis=0)  # (m,) = 1^T K_g
-            a00 += float(ones_k.sum())
+            a00 += float(g_b) * float(ones_k.sum())
             if use_global:
-                a01 += float(ones_k @ xi_g)
-                s_xi = np.outer(xi_g, xi_g) + v_xi
-                a11 += float(np.einsum("rs,rs->", k_g, s_xi))
-                b0 += del_hat_g @ ones_k
-                # b1[c] = xi_g^T K_g del_hat_g[c] - tr(K_g * del_u_c^T * v_xi)
+                a01 += float(np.sum(xi_g @ ones_k))
+                s_xi = np.einsum("gr,gs->grs", xi_g, xi_g) + v_xi
+                a11 += float(np.einsum("rs,grs->", k_g, s_xi))
+                b0 += np.einsum("gcr,r->c", del_hat_g, ones_k)
                 assert del_u is not None
-                b1 += np.einsum("r,rs,cs->c", xi_g, k_g, del_hat_g) - np.einsum(
-                    "rs,jcs,jr->c", k_g, del_u, v_xi
+                b1 += np.einsum("gr,rs,gcs->c", xi_g, k_g, del_hat_g) - np.einsum(
+                    "rs,gjcs,gjr->c", k_g, del_u, v_xi
                 )
             else:
-                b0 += del_hat_g @ ones_k
+                b0 += np.einsum("gcr,r->c", del_hat_g, ones_k)
             delta_posts.append((k_g, xi_g, v_xi, del_hat_g, del_var_g, del_u))
 
         pen_ll = ll - chung_eta * float(np.sum(np.log(tau_sq) + tau0_sq / tau_sq))
         if it > 2 and abs(pen_ll - prev_ll) < tol * (1.0 + abs(prev_ll)):
-            if not rho_updated_since_last and multi_groups:
+            if not rho_updated_since_last and multi_buckets:
                 rho_cand = _ecme_optimize_rho(r_obs, gamma, omega_sq, tau_sq)
                 rho_updated_since_last = True
                 if abs(rho_cand - rho) >= 2e-3:
@@ -2036,17 +2334,13 @@ def _fit_activity_em_grouped(
             e_del_tot = np.zeros(l_n, dtype=np.float64)
             for k_g, xi_g, v_xi, del_hat_g, del_var_g, del_u in delta_posts:
                 assert del_u is not None
-                s_xi = np.outer(xi_g, xi_g) + v_xi
-                tr_k_xi = float(np.einsum("rs,rs->", k_g, s_xi))
-                for c in range(l_n):
-                    res_c = del_hat_g[c] - d_mu[c] - d_gam[c] * xi_g
-                    q_mean = float(res_c @ k_g @ res_c)
-                    q_var = float(np.einsum("rs,rs->", k_g, del_var_g[c]))
-                    # Cross covariance Cov(del_c, xi) = -del_u[:, c, :].T @ v_xi
-                    q_cross = float(np.einsum("rs,jcs,jr->", k_g, del_u[:, c : c + 1, :], v_xi))
-                    e_del_tot[c] += (
-                        q_mean + q_var + (d_gam[c] ** 2) * tr_k_xi + 2.0 * d_gam[c] * q_cross
-                    )
+                s_xi = np.einsum("gr,gs->grs", xi_g, xi_g) + v_xi
+                tr_k_xi = float(np.einsum("rs,grs->", k_g, s_xi))
+                res_all = del_hat_g - d_mu[None, :, None] - d_gam[None, :, None] * xi_g[:, None, :]
+                q_mean = np.einsum("gcr,rs,gcs->c", res_all, k_g, res_all)
+                q_var = np.einsum("rs,gcrs->c", k_g, del_var_g)
+                q_cross = np.einsum("rs,gjcs,gjr->c", k_g, del_u, v_xi)
+                e_del_tot += q_mean + q_var + (d_gam**2) * tr_k_xi + 2.0 * d_gam * q_cross
             mu0_new = mu0 + d_mu
             gam_new = gamma + d_gam
             xi_bar = a01 / max(a00, 1e-12)
@@ -2060,17 +2354,16 @@ def _fit_activity_em_grouped(
             mu0 = mu0 + d_mu
             e_del_tot = np.zeros(l_n, dtype=np.float64)
             for k_g, _xi_g, _v_xi, del_hat_g, del_var_g, _du in delta_posts:
-                for c in range(l_n):
-                    res_c = del_hat_g[c] - d_mu[c]
-                    e_del_tot[c] += float(res_c @ k_g @ res_c) + float(
-                        np.einsum("rs,rs->", k_g, del_var_g[c])
-                    )
+                res_all = del_hat_g - d_mu[None, :, None]
+                e_del_tot += np.einsum("gcr,rs,gcs->c", res_all, k_g, res_all) + np.einsum(
+                    "rs,gcrs->c", k_g, del_var_g
+                )
 
         tau_sq = (e_del_tot + 2.0 * chung_eta * tau0_sq) / (s_n + 2.0 * chung_eta)
         tau_sq = np.maximum(tau_sq, 1e-8)
 
         # ECME step: exact observed marginal log-likelihood update for rho in [0, 0.92].
-        if multi_groups and it in ecme_iters:
+        if multi_buckets and it in ecme_iters:
             r_post = np.where(obs_mask, y_safe - mu0[None, :], 0.0)
             rho = _ecme_optimize_rho(r_post, gamma, omega_sq, tau_sq)
             rho_updated_since_last = True
@@ -2086,67 +2379,93 @@ def _fit_activity_em_grouped(
     ll = 0.0
     sig_tot = _sigma_total_dense(tree, omega_sq, tau_sq, gamma) if group_kind == "batch" else None
 
-    for grp in groups:
-        m = len(grp)
-        r_g = r_obs[grp]
-        p_g = prec_obs[grp]
+    for b in buckets:
+        m = b.m
+        r_b = r_obs[b.idx_mat]
         eye_m = np.eye(m, dtype=np.float64)
         r_corr = (1.0 - rho) * eye_m + rho * np.ones((m, m), dtype=np.float64)
-        bp_r = tree_bp_solve_grouped(tree, r_g, p_g, omega_sq, tau_sq, rho)
-        v_block = tree_bp_grouped_full_cov(tree, bp_r)  # (m, m, L, L)
+        rhs_b = _pack_rhs(r_b, gamma, m)
+        bp = _tree_bp_grouped_batch(
+            tree, plan, b, rhs_b, omega_sq, tau_sq, rho, need_cov=True, need_diff_res=use_global
+        )
+        p_res_r = bp["p_resid"][:, :, :, 0]
+        mu_hat_r = np.transpose(bp["s_mean"][:, :l_n, :, 0], (0, 2, 1))  # (G, m, L)
 
         if use_global:
-            d_u = np.zeros((m, m, l_n), dtype=np.float64)
-            p_res_u = np.zeros((m, m, l_n), dtype=np.float64)
-            for k in range(m):
-                u_k = np.zeros((m, l_n), dtype=np.float64)
-                u_k[k, :] = gamma
-                bp_uk = tree_bp_solve_grouped(tree, u_k, p_g, omega_sq, tau_sq, rho)
-                d_u[k] = bp_uk.diff_res
-                p_res_u[k] = bp_uk.p_resid
-            c_mat = np.einsum("c,jkc->kj", gamma, p_res_u)
-            c_mat = 0.5 * (c_mat + c_mat.T)
-            mat_xi = eye_m + c_mat @ r_corr
+            d_u_all = np.transpose(bp["diff_res"][:, :, :, 1:], (0, 3, 1, 2))  # (G, m, m, L)
+            p_res_u = np.transpose(bp["p_resid"][:, :, :, 1:], (0, 3, 1, 2))  # (G, m, m, L)
+            c_mat = np.einsum("c,gjkc->gkj", gamma, p_res_u)
+            c_mat = 0.5 * (c_mat + np.swapaxes(c_mat, -1, -2))
+            mat_xi = eye_m[None, :, :] + c_mat @ r_corr[None, :, :]
             sign_x, ld_x = np.linalg.slogdet(mat_xi)
-            ld_xi = float(ld_x) if sign_x > 0 else 0.0
-            v_xi = r_corr @ np.linalg.solve(mat_xi, eye_m)
-            v_xi = 0.5 * (v_xi + v_xi.T)
-            rhs_xi = np.einsum("c,kc->k", gamma, bp_r.p_resid)
-            xi_g = v_xi @ rhs_xi
-            mu_res_g = bp_r.mu_hat + np.einsum("k,krc->rc", xi_g, d_u)
-            v_block = v_block + np.einsum("krc,kj,jsd->rscd", d_u, v_xi, d_u)
-            xi_hat[grp] = xi_g
-            xi_var[grp] = np.maximum(np.diag(v_xi), 0.0)
-            quad_g = max(float(np.sum(r_g * bp_r.p_resid)) - float(xi_g @ rhs_xi), 0.0)
-            ll += -0.5 * (
-                float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi) + bp_r.logdet_v + ld_xi + quad_g
+            ld_xi = np.where(sign_x > 0, ld_x, 0.0)
+            v_xi_all = r_corr[None, :, :] @ np.linalg.solve(
+                mat_xi, np.broadcast_to(eye_m, mat_xi.shape)
+            )
+            v_xi_all = 0.5 * (v_xi_all + np.swapaxes(v_xi_all, -1, -2))
+            rhs_xi = np.einsum("c,gkc->gk", gamma, p_res_r)
+            xi_all = np.einsum("gij,gj->gi", v_xi_all, rhs_xi)
+            quad_all = np.maximum(
+                np.sum(r_b * p_res_r, axis=(1, 2)) - np.sum(xi_all * rhs_xi, axis=1),
+                0.0,
+            )
+            ll += -0.5 * float(
+                np.sum(b.n_obs_g * np.log(2.0 * np.pi) + bp["logdet_v"] + ld_xi + quad_all)
             )
         else:
-            mu_res_g = bp_r.mu_hat
-            quad_g = max(float(np.sum(r_g * bp_r.p_resid)), 0.0)
-            ll += -0.5 * (float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi) + bp_r.logdet_v + quad_g)
+            d_u_all = v_xi_all = xi_all = None
+            quad_all = np.maximum(np.sum(r_b * p_res_r, axis=(1, 2)), 0.0)
+            ll += -0.5 * float(np.sum(b.n_obs_g * np.log(2.0 * np.pi) + bp["logdet_v"] + quad_all))
 
-        if group_kind == "batch" and rho > 1e-6 and sig_tot is not None:
-            # Exact Law-of-Total-Variance BLUP subtraction (zero small-batch deflation!).
-            alpha_g = rho / (1.0 - rho + m * rho)
-            gamma_g = rho * (1.0 - rho) / (1.0 - rho + m * rho)
-            res_sum = mu_res_g.sum(axis=0)  # (L,)
-            v_row_sum = v_block.sum(axis=1)  # (m, L, L)
-            v_all_sum = v_block.sum(axis=(0, 1))  # (L, L)
-            for r_i, s_idx in enumerate(grp):
-                mu_hat[s_idx] = mu0 + mu_res_g[r_i] - alpha_g * res_sum
-                v_adj = (
-                    v_block[r_i, r_i]
-                    - alpha_g * (v_row_sum[r_i] + v_row_sum[r_i].T)
-                    + (alpha_g * alpha_g) * v_all_sum
-                    + gamma_g * sig_tot
-                )
-                v_mu[s_idx] = 0.5 * (v_adj + v_adj.T)
-        else:
-            for r_i, s_idx in enumerate(grp):
-                mu_hat[s_idx] = mu0 + mu_res_g[r_i]
-                v_s = v_block[r_i, r_i]
-                v_mu[s_idx] = 0.5 * (v_s + v_s.T)
+        for gi, grp in enumerate(b.groups):
+            bp_single = TreeBPGroupedResult(
+                mu_hat=mu_hat_r[gi],
+                s_mean=bp["s_mean"][gi, :, :, 0],
+                s_var=bp["s_var"][gi],
+                eta_hat=bp["eta_hat"][gi, :, :, 0],
+                eta_var=bp["eta_var"][gi],
+                delta_hat=bp["delta_hat"][gi, :, :, 0],
+                delta_var=bp["delta_var"][gi],
+                f_node=bp["f_node"][gi],
+                logdet=float(bp["logdet"][gi]),
+                logdet_v=float(bp["logdet_v"][gi]),
+                p_resid=p_res_r[gi],
+                diff_res=bp["diff_res"][gi, :, :, 0] if use_global else np.empty((0, 0)),
+            )
+            v_block = tree_bp_grouped_full_cov(tree, bp_single)  # (m, m, L, L)
+            if use_global:
+                assert d_u_all is not None and v_xi_all is not None and xi_all is not None
+                d_u = d_u_all[gi]
+                v_xi = v_xi_all[gi]
+                xi_g = xi_all[gi]
+                mu_res_g = mu_hat_r[gi] + np.einsum("k,krc->rc", xi_g, d_u)
+                v_block = v_block + np.einsum("krc,kj,jsd->rscd", d_u, v_xi, d_u)
+                xi_hat[grp] = xi_g
+                xi_var[grp] = np.maximum(np.diag(v_xi), 0.0)
+            else:
+                mu_res_g = mu_hat_r[gi]
+
+            if group_kind == "batch" and rho > 1e-6 and sig_tot is not None:
+                # Exact Law-of-Total-Variance BLUP subtraction (zero small-batch deflation!).
+                alpha_g = rho / (1.0 - rho + m * rho)
+                gamma_g = rho * (1.0 - rho) / (1.0 - rho + m * rho)
+                res_sum = mu_res_g.sum(axis=0)  # (L,)
+                v_row_sum = v_block.sum(axis=1)  # (m, L, L)
+                v_all_sum = v_block.sum(axis=(0, 1))  # (L, L)
+                for r_i, s_idx in enumerate(grp):
+                    mu_hat[s_idx] = mu0 + mu_res_g[r_i] - alpha_g * res_sum
+                    v_adj = (
+                        v_block[r_i, r_i]
+                        - alpha_g * (v_row_sum[r_i] + v_row_sum[r_i].T)
+                        + (alpha_g * alpha_g) * v_all_sum
+                        + gamma_g * sig_tot
+                    )
+                    v_mu[s_idx] = 0.5 * (v_adj + v_adj.T)
+            else:
+                for r_i, s_idx in enumerate(grp):
+                    mu_hat[s_idx] = mu0 + mu_res_g[r_i]
+                    v_s = v_block[r_i, r_i]
+                    v_mu[s_idx] = 0.5 * (v_s + v_s.T)
 
     # Longitudinal BIC penalizes by log(U) (biological donors, B7); batch BIC uses log(S).
     n_bic = g_n if group_kind == "donor" else s_n
@@ -2524,6 +2843,267 @@ def _run_delta_permutation_test(
     return null_mean, float(obs_delta - null_mean), p_val
 
 
+_VAR_WORKER_CTX: dict | None = None
+
+
+def _init_variance_worker(ctx: dict) -> None:
+    """Store shared read-only stratum context once per spawned variance worker."""
+    global _VAR_WORKER_CTX
+    _VAR_WORKER_CTX = ctx
+
+
+def _fit_variance_feature_from_ctx(
+    ctx: dict, r_idx: int
+) -> tuple[int, ActivityTreeFit, list[dict]]:
+    """Fit ActivityTreeFit, tiers, permutation p, and jackknife SEs for one feature."""
+    stats: SufficientStats = ctx["stats"]
+    tree = stats.tree
+    l_n = tree.n_leaves
+    node_counts = ctx["node_counts"]
+    node_sums = ctx["node_sums"]
+    node_sse = ctx["node_sse"]
+    node_inv = ctx["node_inv"]
+    v_l1_all = ctx["v_l1_all"]
+    obs_means_all = ctx["obs_means_all"]
+    w_s = ctx["w_s"]
+    donor_codes = ctx["donor_codes"]
+    batch_codes = ctx["batch_codes"]
+    eff_batch_mode = ctx["eff_batch_mode"]
+    batch_col = ctx["batch_col"]
+    tln_fit: TLNTreeFit = ctx["tln_fit"]
+    tln_unadj: TLNTreeFit | None = ctx["tln_unadj"]
+    pi_bar = ctx["pi_bar"]
+    tiers_to_eval = ctx["tiers_to_eval"]
+    jk_folds_cache = ctx["jk_folds_cache"]
+    jk_keys = ctx["jk_keys"]
+    jk_mode = ctx["jk_mode"]
+    jk_scale = ctx["jk_scale"]
+    u_n = ctx["u_n"]
+    n_permutations = ctx["n_permutations"]
+    seed = ctx["seed"]
+
+    fname = str(stats.feature_names[r_idx])
+    act_fit = fit_activity_tree(
+        tree,
+        obs_means_all[:, :l_n, r_idx],
+        v_l1_all[:, :l_n, r_idx],
+        pi_bar,
+        donor_codes=donor_codes if stats.is_longitudinal else None,
+        batch_codes=batch_codes,
+        batch_mode=eff_batch_mode,
+    )
+
+    v_obs_unadj = np.nan
+    if eff_batch_mode == "adjust" and tln_unadj is not None:
+        act_unadj = fit_activity_tree(
+            tree,
+            obs_means_all[:, :l_n, r_idx],
+            v_l1_all[:, :l_n, r_idx],
+            w_s @ tln_unadj.pi_hat,
+            donor_codes=donor_codes if stats.is_longitudinal else None,
+            batch_mode="unadjusted",
+        )
+        v_obs_unadj = decompose_full_posterior(
+            tln_unadj.pi_hat, tln_unadj.v_pi, act_unadj.mu_hat, act_unadj.v_mu, weights=w_s
+        )["observed"]
+
+    v_raw = raw_bulk_variance_diagnostic(
+        node_counts[:, tree.root],
+        node_sums[:, tree.root, r_idx],
+        node_sse[:, tree.root, r_idx],
+        weights=w_s,
+    )
+
+    # Evaluate each tier's point estimate + paired permutation p.
+    tier_ests: dict[str, dict] = {}
+    for t_nm in tiers_to_eval:
+        if t_nm == tree.tier_names[-1]:
+            pt, vpt, mt, vmt = tln_fit.pi_hat, tln_fit.v_pi, act_fit.mu_hat, act_fit.v_mu
+        else:
+            pt, vpt, mt, vmt = aggregate_tier_posteriors(
+                tree, tln_fit, act_fit.mu_hat, act_fit.v_mu, tree.tier_nodes[t_nm]
+            )
+        est = decompose_full_posterior(pt, vpt, mt, vmt, weights=w_s)
+        est["feature"] = fname
+        est["tier"] = t_nm
+        est["batch_mode"] = eff_batch_mode
+        est["v_obs_unadjusted"] = v_obs_unadj if np.isfinite(v_obs_unadj) else est["observed"]
+        est["v_obs_raw_diag"] = v_raw
+        est["v_obs_eb_to_raw"] = (
+            est["observed"] / v_raw if (np.isfinite(v_raw) and v_raw > 0) else np.nan
+        )
+        est["global_axis_selected"] = bool(act_fit.global_axis_selected)
+        est["rho_donor"] = float(act_fit.rho_donor)
+        est["rho_batch"] = float(act_fit.rho_batch)
+
+        n_mean, d_vp, p_val = _run_delta_permutation_test(
+            pt,
+            vpt,
+            mt,
+            vmt,
+            w_s,
+            float(est["delta"]),
+            stats=stats,
+            batch_col=batch_col,
+            n_permutations=n_permutations,
+            seed=seed + r_idx,
+        )
+        est["delta_perm_null_mean"] = n_mean
+        est["delta_vs_perm"] = d_vp
+        est["delta_perm_p"] = p_val
+        tier_ests[t_nm] = est
+
+    # Jackknife SEs across all requested tiers using cached sub_tln folds!
+    if jk_folds_cache:
+        n_f = len(jk_folds_cache)
+        fold_vals = {
+            t_nm: {k: np.empty(n_f, dtype=np.float64) for k in jk_keys} for t_nm in tiers_to_eval
+        }
+        warm_act = (act_fit.mu0, act_fit.gamma, act_fit.omega_sq, act_fit.tau_sq)
+        for fi, (keep, sub_dc, sub_w, sub_bc, sub_tln) in enumerate(jk_folds_cache):
+            sub_counts = node_counts[keep]
+            sub_sums = node_sums[keep]
+            sub_sse = node_sse[keep]
+            sub_inv = None if node_inv is None else node_inv[keep]
+            sub_vl1, _, _ = compute_level1_variance(
+                sub_counts,
+                sub_sse[:, :, r_idx : r_idx + 1],
+                sub_inv,
+                normalized=stats.normalized,
+                tree=tree,
+                sums=sub_sums[:, :, r_idx : r_idx + 1],
+            )
+            sub_means = np.full((int(keep.sum()), l_n), np.nan, dtype=np.float64)
+            pos_s = sub_counts[:, :l_n] > 0
+            np.divide(
+                sub_sums[:, :l_n, r_idx],
+                sub_counts[:, :l_n],
+                out=sub_means,
+                where=pos_s,
+            )
+            sub_prec = np.where(
+                np.isfinite(sub_vl1[:, :l_n, 0])
+                & (sub_vl1[:, :l_n, 0] > 0.0)
+                & np.isfinite(sub_means),
+                1.0 / np.maximum(sub_vl1[:, :l_n, 0], 1e-300),
+                0.0,
+            )
+            sub_long = len(np.unique(sub_dc)) < int(keep.sum())
+            sub_y_work = sub_means
+            if eff_batch_mode == "adjust" and sub_bc is not None and not sub_long:
+                n_b_sub = len(np.unique(sub_bc))
+                if n_b_sub >= 5:
+                    sub_b_grps = [np.flatnonzero(sub_bc == bv) for bv in np.unique(sub_bc)]
+                    sub_act = _fit_activity_em_grouped(
+                        tree,
+                        sub_y_work,
+                        sub_prec,
+                        sub_w @ sub_tln.pi_hat,
+                        sub_b_grps,
+                        use_global=act_fit.global_axis_selected,
+                        group_kind="batch",
+                        max_iter=3,
+                        tol=1e-3,
+                        warm_params=warm_act,
+                        warm_rho=act_fit.rho_batch,
+                    )
+                else:
+                    sub_y_work = _subtract_small_batch_fixed(sub_means, sub_prec, sub_bc)
+                    sub_act = _fit_activity_em(
+                        tree,
+                        sub_y_work,
+                        sub_prec,
+                        sub_w @ sub_tln.pi_hat,
+                        use_global=act_fit.global_axis_selected,
+                        max_iter=4,
+                        tol=1e-3,
+                        warm_params=warm_act,
+                    )
+            elif sub_long:
+                if eff_batch_mode == "adjust" and sub_bc is not None:
+                    sub_y_work = _subtract_small_batch_fixed(sub_means, sub_prec, sub_bc)
+                sub_d_grps = [np.flatnonzero(sub_dc == u) for u in np.unique(sub_dc)]
+                sub_act = _fit_activity_em_grouped(
+                    tree,
+                    sub_y_work,
+                    sub_prec,
+                    sub_w @ sub_tln.pi_hat,
+                    sub_d_grps,
+                    use_global=act_fit.global_axis_selected,
+                    group_kind="donor",
+                    max_iter=3,
+                    tol=1e-3,
+                    warm_params=warm_act,
+                    warm_rho=act_fit.rho_donor,
+                )
+            else:
+                sub_act = _fit_activity_em(
+                    tree,
+                    sub_y_work,
+                    sub_prec,
+                    sub_w @ sub_tln.pi_hat,
+                    use_global=act_fit.global_axis_selected,
+                    max_iter=4,
+                    tol=1e-3,
+                    warm_params=warm_act,
+                )
+
+            for t_nm in tiers_to_eval:
+                if t_nm == tree.tier_names[-1]:
+                    sp_t, svp_t, sm_t, svm_t = (
+                        sub_tln.pi_hat,
+                        sub_tln.v_pi,
+                        sub_act.mu_hat,
+                        sub_act.v_mu,
+                    )
+                else:
+                    sp_t, svp_t, sm_t, svm_t = aggregate_tier_posteriors(
+                        tree, sub_tln, sub_act.mu_hat, sub_act.v_mu, tree.tier_nodes[t_nm]
+                    )
+                sub_est = decompose_full_posterior(sp_t, svp_t, sm_t, svm_t, weights=sub_w)
+                for k in jk_keys:
+                    fold_vals[t_nm][k][fi] = sub_est[k]
+
+        t_crit = float(sps.t.ppf(0.975, df=max(u_n - 1, 1)))
+        for t_nm in tiers_to_eval:
+            est = tier_ests[t_nm]
+            for k in jk_keys:
+                arr = fold_vals[t_nm][k]
+                fin = np.isfinite(arr)
+                if fin.sum() >= 3:
+                    arr_f = arr[fin]
+                    se_k = float(np.sqrt(jk_scale * np.sum((arr_f - arr_f.mean()) ** 2)))
+                    est[f"{k}_se"] = se_k
+                    est[f"{k}_low"] = est[k] - t_crit * se_k
+                    est[f"{k}_high"] = est[k] + t_crit * se_k
+                else:
+                    est[f"{k}_se"] = est[f"{k}_low"] = est[f"{k}_high"] = np.nan
+            est["jackknife_mode"] = jk_mode
+    else:
+        for t_nm in tiers_to_eval:
+            est = tier_ests[t_nm]
+            for k in jk_keys:
+                est[f"{k}_se"] = est[f"{k}_low"] = est[f"{k}_high"] = np.nan
+            est["jackknife_mode"] = jk_mode
+
+    # Exact 4-term multi-tier transfers relative to coarsest evaluated tier (B8).
+    base_est = tier_ests[tiers_to_eval[0]]
+    feat_rows: list[dict] = []
+    for t_nm in tiers_to_eval:
+        est = tier_ests[t_nm]
+        est["delta_comp_from_coarse"] = float(est["composition"] - base_est["composition"])
+        est["delta_act_from_coarse"] = float(est["activity"] - base_est["activity"])
+        est["delta_int_from_coarse"] = float(est["interaction"] - base_est["interaction"])
+        est["delta_delta_from_coarse"] = float(est["delta"] - base_est["delta"])
+        feat_rows.append(est)
+    return r_idx, act_fit, feat_rows
+
+
+def _variance_worker_entry(r_idx: int) -> tuple[int, ActivityTreeFit, list[dict]]:
+    assert _VAR_WORKER_CTX is not None
+    return _fit_variance_feature_from_ctx(_VAR_WORKER_CTX, r_idx)
+
+
 def fit_stratum_variance_batch(
     stats: SufficientStats,
     feature_indices: Sequence[int] | None = None,
@@ -2535,18 +3115,22 @@ def fit_stratum_variance_batch(
     max_exact_loo: int = 100,
     n_delete_d_folds: int = 50,
     seed: int = 0,
+    n_jobs: int = 1,
 ) -> tuple[pd.DataFrame, TLNTreeFit, dict[int, ActivityTreeFit]]:
     """Decompose variance across multiple features & tiers, caching TLN + LOO folds ONCE (B8).
 
     When ``tier='all'``, evaluates every tier in ``tree.tier_names`` and appends exact 4-term
     multi-tier transfer columns ``delta_{comp,act,int,delta}_from_coarse`` satisfying
-    ``dC + dA + dI + dDelta == 0``.
+    ``dC + dA + dI + dDelta == 0``. Pass ``n_jobs > 1`` (or ``-1`` for all CPUs) to fit
+    features concurrently across spawned worker processes while preserving exact row order.
     """
     if batch_mode not in ("adjust", "unadjusted"):
         raise ValueError(f"batch_mode must be 'adjust' or 'unadjusted', got {batch_mode!r}")
+    if n_jobs == 0 or n_jobs < -1:
+        raise ValueError(f"n_jobs must be >= 1 or -1, got {n_jobs!r}")
+    eff_jobs = (os.cpu_count() or 1) if n_jobs == -1 else int(n_jobs)
 
     tree = stats.tree
-    l_n = tree.n_leaves
     r_indices = (
         list(range(stats.n_features))
         if feature_indices is None
@@ -2658,227 +3242,52 @@ def fit_stratum_variance_batch(
             jk_folds_cache.append((keep, sub_dc, sub_w, sub_bc, sub_tln))
 
     # 3. Fit ActivityTreeFit & decompose every requested feature across every requested tier.
+    feat_ctx = {
+        "stats": stats,
+        "node_counts": node_counts,
+        "node_sums": node_sums,
+        "node_sse": node_sse,
+        "node_inv": node_inv,
+        "v_l1_all": v_l1_all,
+        "obs_means_all": obs_means_all,
+        "w_s": w_s,
+        "donor_codes": donor_codes,
+        "batch_codes": batch_codes,
+        "eff_batch_mode": eff_batch_mode,
+        "batch_col": batch_col,
+        "tln_fit": tln_fit,
+        "tln_unadj": tln_unadj,
+        "pi_bar": pi_bar,
+        "tiers_to_eval": tiers_to_eval,
+        "jk_folds_cache": jk_folds_cache,
+        "jk_keys": jk_keys,
+        "jk_mode": jk_mode,
+        "jk_scale": jk_scale,
+        "u_n": u_n,
+        "n_permutations": n_permutations,
+        "seed": seed,
+    }
+
+    if eff_jobs > 1 and len(r_indices) > 1:
+        max_w = min(eff_jobs, len(r_indices))
+        try:
+            with ProcessPoolExecutor(
+                max_workers=max_w,
+                mp_context=mp.get_context("spawn"),
+                initializer=_init_variance_worker,
+                initargs=(feat_ctx,),
+            ) as pool:
+                per_feat = list(pool.map(_variance_worker_entry, r_indices))
+        except (OSError, PermissionError):
+            per_feat = [_fit_variance_feature_from_ctx(feat_ctx, r_idx) for r_idx in r_indices]
+    else:
+        per_feat = [_fit_variance_feature_from_ctx(feat_ctx, r_idx) for r_idx in r_indices]
+
     act_fits: dict[int, ActivityTreeFit] = {}
     all_rows: list[dict] = []
-
-    for r_idx in r_indices:
-        fname = str(stats.feature_names[r_idx])
-        act_fit = fit_activity_tree(
-            tree,
-            obs_means_all[:, :l_n, r_idx],
-            v_l1_all[:, :l_n, r_idx],
-            pi_bar,
-            donor_codes=donor_codes if stats.is_longitudinal else None,
-            batch_codes=batch_codes,
-            batch_mode=eff_batch_mode,
-        )
+    for r_idx, act_fit, feat_rows in per_feat:
         act_fits[r_idx] = act_fit
-
-        v_obs_unadj = np.nan
-        if eff_batch_mode == "adjust" and tln_unadj is not None:
-            act_unadj = fit_activity_tree(
-                tree,
-                obs_means_all[:, :l_n, r_idx],
-                v_l1_all[:, :l_n, r_idx],
-                w_s @ tln_unadj.pi_hat,
-                donor_codes=donor_codes if stats.is_longitudinal else None,
-                batch_mode="unadjusted",
-            )
-            v_obs_unadj = decompose_full_posterior(
-                tln_unadj.pi_hat, tln_unadj.v_pi, act_unadj.mu_hat, act_unadj.v_mu, weights=w_s
-            )["observed"]
-
-        v_raw = raw_bulk_variance_diagnostic(
-            node_counts[:, tree.root],
-            node_sums[:, tree.root, r_idx],
-            node_sse[:, tree.root, r_idx],
-            weights=w_s,
-        )
-
-        # Evaluate each tier's point estimate + paired permutation p.
-        tier_post: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
-        tier_ests: dict[str, dict] = {}
-        for t_nm in tiers_to_eval:
-            if t_nm == tree.tier_names[-1]:
-                pt, vpt, mt, vmt = tln_fit.pi_hat, tln_fit.v_pi, act_fit.mu_hat, act_fit.v_mu
-            else:
-                pt, vpt, mt, vmt = aggregate_tier_posteriors(
-                    tree, tln_fit, act_fit.mu_hat, act_fit.v_mu, tree.tier_nodes[t_nm]
-                )
-            tier_post[t_nm] = (pt, vpt, mt, vmt)
-            est = decompose_full_posterior(pt, vpt, mt, vmt, weights=w_s)
-            est["feature"] = fname
-            est["tier"] = t_nm
-            est["batch_mode"] = eff_batch_mode
-            est["v_obs_unadjusted"] = v_obs_unadj if np.isfinite(v_obs_unadj) else est["observed"]
-            est["v_obs_raw_diag"] = v_raw
-            est["v_obs_eb_to_raw"] = (
-                est["observed"] / v_raw if (np.isfinite(v_raw) and v_raw > 0) else np.nan
-            )
-            est["global_axis_selected"] = bool(act_fit.global_axis_selected)
-            est["rho_donor"] = float(act_fit.rho_donor)
-            est["rho_batch"] = float(act_fit.rho_batch)
-
-            n_mean, d_vp, p_val = _run_delta_permutation_test(
-                pt,
-                vpt,
-                mt,
-                vmt,
-                w_s,
-                float(est["delta"]),
-                stats=stats,
-                batch_col=batch_col,
-                n_permutations=n_permutations,
-                seed=seed + r_idx,
-            )
-            est["delta_perm_null_mean"] = n_mean
-            est["delta_vs_perm"] = d_vp
-            est["delta_perm_p"] = p_val
-            tier_ests[t_nm] = est
-
-        # Jackknife SEs across all requested tiers using cached sub_tln folds!
-        if jk_folds_cache:
-            n_f = len(jk_folds_cache)
-            fold_vals = {
-                t_nm: {k: np.empty(n_f, dtype=np.float64) for k in jk_keys}
-                for t_nm in tiers_to_eval
-            }
-            warm_act = (act_fit.mu0, act_fit.gamma, act_fit.omega_sq, act_fit.tau_sq)
-            for fi, (keep, sub_dc, sub_w, sub_bc, sub_tln) in enumerate(jk_folds_cache):
-                sub_counts = node_counts[keep]
-                sub_sums = node_sums[keep]
-                sub_sse = node_sse[keep]
-                sub_inv = None if node_inv is None else node_inv[keep]
-                sub_vl1, _, _ = compute_level1_variance(
-                    sub_counts,
-                    sub_sse[:, :, r_idx : r_idx + 1],
-                    sub_inv,
-                    normalized=stats.normalized,
-                    tree=tree,
-                    sums=sub_sums[:, :, r_idx : r_idx + 1],
-                )
-                sub_means = np.full((int(keep.sum()), l_n), np.nan, dtype=np.float64)
-                pos_s = sub_counts[:, :l_n] > 0
-                np.divide(
-                    sub_sums[:, :l_n, r_idx],
-                    sub_counts[:, :l_n],
-                    out=sub_means,
-                    where=pos_s,
-                )
-                sub_prec = np.where(
-                    np.isfinite(sub_vl1[:, :l_n, 0])
-                    & (sub_vl1[:, :l_n, 0] > 0.0)
-                    & np.isfinite(sub_means),
-                    1.0 / np.maximum(sub_vl1[:, :l_n, 0], 1e-300),
-                    0.0,
-                )
-                sub_long = len(np.unique(sub_dc)) < int(keep.sum())
-                sub_y_work = sub_means
-                if eff_batch_mode == "adjust" and sub_bc is not None and not sub_long:
-                    n_b_sub = len(np.unique(sub_bc))
-                    if n_b_sub >= 5:
-                        sub_b_grps = [np.flatnonzero(sub_bc == bv) for bv in np.unique(sub_bc)]
-                        sub_act = _fit_activity_em_grouped(
-                            tree,
-                            sub_y_work,
-                            sub_prec,
-                            sub_w @ sub_tln.pi_hat,
-                            sub_b_grps,
-                            use_global=act_fit.global_axis_selected,
-                            group_kind="batch",
-                            max_iter=3,
-                            tol=1e-3,
-                            warm_params=warm_act,
-                            warm_rho=act_fit.rho_batch,
-                        )
-                    else:
-                        sub_y_work = _subtract_small_batch_fixed(sub_means, sub_prec, sub_bc)
-                        sub_act = _fit_activity_em(
-                            tree,
-                            sub_y_work,
-                            sub_prec,
-                            sub_w @ sub_tln.pi_hat,
-                            use_global=act_fit.global_axis_selected,
-                            max_iter=4,
-                            tol=1e-3,
-                            warm_params=warm_act,
-                        )
-                elif sub_long:
-                    if eff_batch_mode == "adjust" and sub_bc is not None:
-                        sub_y_work = _subtract_small_batch_fixed(sub_means, sub_prec, sub_bc)
-                    sub_d_grps = [np.flatnonzero(sub_dc == u) for u in np.unique(sub_dc)]
-                    sub_act = _fit_activity_em_grouped(
-                        tree,
-                        sub_y_work,
-                        sub_prec,
-                        sub_w @ sub_tln.pi_hat,
-                        sub_d_grps,
-                        use_global=act_fit.global_axis_selected,
-                        group_kind="donor",
-                        max_iter=3,
-                        tol=1e-3,
-                        warm_params=warm_act,
-                        warm_rho=act_fit.rho_donor,
-                    )
-                else:
-                    sub_act = _fit_activity_em(
-                        tree,
-                        sub_y_work,
-                        sub_prec,
-                        sub_w @ sub_tln.pi_hat,
-                        use_global=act_fit.global_axis_selected,
-                        max_iter=4,
-                        tol=1e-3,
-                        warm_params=warm_act,
-                    )
-
-                for t_nm in tiers_to_eval:
-                    if t_nm == tree.tier_names[-1]:
-                        sp_t, svp_t, sm_t, svm_t = (
-                            sub_tln.pi_hat,
-                            sub_tln.v_pi,
-                            sub_act.mu_hat,
-                            sub_act.v_mu,
-                        )
-                    else:
-                        sp_t, svp_t, sm_t, svm_t = aggregate_tier_posteriors(
-                            tree, sub_tln, sub_act.mu_hat, sub_act.v_mu, tree.tier_nodes[t_nm]
-                        )
-                    sub_est = decompose_full_posterior(sp_t, svp_t, sm_t, svm_t, weights=sub_w)
-                    for k in jk_keys:
-                        fold_vals[t_nm][k][fi] = sub_est[k]
-
-            t_crit = float(sps.t.ppf(0.975, df=max(u_n - 1, 1)))
-            for t_nm in tiers_to_eval:
-                est = tier_ests[t_nm]
-                for k in jk_keys:
-                    arr = fold_vals[t_nm][k]
-                    fin = np.isfinite(arr)
-                    if fin.sum() >= 3:
-                        arr_f = arr[fin]
-                        se_k = float(np.sqrt(jk_scale * np.sum((arr_f - arr_f.mean()) ** 2)))
-                        est[f"{k}_se"] = se_k
-                        est[f"{k}_low"] = est[k] - t_crit * se_k
-                        est[f"{k}_high"] = est[k] + t_crit * se_k
-                    else:
-                        est[f"{k}_se"] = est[f"{k}_low"] = est[f"{k}_high"] = np.nan
-                est["jackknife_mode"] = jk_mode
-        else:
-            for t_nm in tiers_to_eval:
-                est = tier_ests[t_nm]
-                for k in jk_keys:
-                    est[f"{k}_se"] = est[f"{k}_low"] = est[f"{k}_high"] = np.nan
-                est["jackknife_mode"] = jk_mode
-
-        # Exact 4-term multi-tier transfers relative to coarsest evaluated tier (B8).
-        base_est = tier_ests[tiers_to_eval[0]]
-        for t_nm in tiers_to_eval:
-            est = tier_ests[t_nm]
-            est["delta_comp_from_coarse"] = float(est["composition"] - base_est["composition"])
-            est["delta_act_from_coarse"] = float(est["activity"] - base_est["activity"])
-            est["delta_int_from_coarse"] = float(est["interaction"] - base_est["interaction"])
-            est["delta_delta_from_coarse"] = float(est["delta"] - base_est["delta"])
-            all_rows.append(est)
+        all_rows.extend(feat_rows)
 
     return pd.DataFrame(all_rows), tln_fit, act_fits
 

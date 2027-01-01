@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 try:
     __version__ = _pkg_version("braidlet")
 except PackageNotFoundError:  # pragma: no cover - uninstalled source tree
-    __version__ = "1.1.0"
+    __version__ = "1.1.1"
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "Braidlet": (".api", "Braidlet"),

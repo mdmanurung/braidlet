@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.1.1 — Batched Matrix Tree-BP Vectorization, Multi-Core Variance Fitting, and PyPI Workflow
+
+### Performance
+- **Batched multi-RHS variance-form matrix Tree-BP (`_model.py`)**: Replaced per-node and
+  per-basis Python loops in `tree_bp_solve_grouped()` and `_fit_activity_em_grouped()` with
+  height/depth level-batched NumPy operations that group equal-size `(1|donor)` or `(1|batch)`
+  clusters, precompute leaf observation masks once per fit, factorize the tree once across all
+  `1 + m` Woodbury right-hand sides, and skip covariance smoother passes during ECME `rho`
+  optimization (`need_cov=False`). Preserves numerical parity (`<= 1.5e-13` max difference) while
+  accelerating 4-tier 29-leaf longitudinal `_fit_activity_em_grouped()` by ~98x (`275.6s -> 13.4s`
+  total on 2 features; `89.2s -> 9.6s` with 9-fold LOO jackknife; `34.2s -> 3.7s` on REML
+  `(1|batch)`).
+- **Optional feature-level parallelism (`api.py`, `_model.py`)**: Added `n_jobs: int = 1`
+  (`-1` for all CPUs) to `Braidlet.variance()` and `fit_stratum_variance_batch()` using a
+  `spawn`-based `ProcessPoolExecutor` with shared read-only initializer state, preserving exact
+  deterministic row order and `n_jobs=1` parity (`57.7s -> 32.5s` on 20-feature 4-tier
+  longitudinal variance at `n_jobs=4`).
+
+### Packaging & Release Automation
+- Added `.github/workflows/publish.yml` to build, validate (`twine check`), and publish
+  `braidlet` distributions to PyPI via OIDC Trusted Publishing on GitHub Release publication.
+
 ## v1.1.0 — HDProVI DRVI Compatibility, Variance-Form Tree-BP Stability, and Audit Hardening
 
 ### New Features

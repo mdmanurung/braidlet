@@ -1256,3 +1256,96 @@ def test_u12_louis_longitudinal_batch_and_edge_roundtrip(tmp_path):
     est_k1, _, _ = fit_stratum_variance(st_rt, 0, n_permutations=0)
     assert np.isfinite(est_k1["observed"])
     assert abs(est_k1["composition"]) < 1e-12
+
+
+def test_batched_grouped_tree_bp_and_n_jobs_determinism():
+    """Batched multi-RHS grouped Tree-BP matches single-group solves and n_jobs>1 is exact."""
+    import braidlet as bl
+    from braidlet._model import _build_group_buckets, _tree_bp_grouped_batch, _tree_level_plan
+
+    rng = np.random.default_rng(77)
+    # 4-tier nested tree: l1(3) -> l2(6) -> l3(9) -> l4(12)
+    l4_to_l3 = [i % 9 for i in range(12)]
+    l3_to_l2 = [i % 6 for i in range(9)]
+    l2_to_l1 = [i % 3 for i in range(6)]
+    donor_list = ["D0"] * 1 + ["D1"] * 2 + ["D2"] * 2 + ["D3"] * 3 + ["D4"] * 3 + ["D5"] * 3
+    n_s = len(donor_list)
+    s_arr = np.repeat(np.arange(n_s), 60)
+    l4 = rng.integers(0, 12, size=len(s_arr))
+    # Drop partial donor-leaf entries to exercise all observation mask branches
+    keep = ~(((s_arr % 3 == 0) & (l4 < 2)) | ((s_arr == 4) & (l4 == 5)))
+    s_arr, l4 = s_arr[keep], l4[keep]
+    l3 = np.array([l4_to_l3[x] for x in l4])
+    l2 = np.array([l3_to_l2[x] for x in l3])
+    l1 = np.array([l2_to_l1[x] for x in l2])
+    obs = pd.DataFrame(
+        {
+            "donor": [donor_list[i] for i in s_arr],
+            "sample": [f"S{i:02d}" for i in s_arr],
+            "batch": [f"B{i % 3}" for i in s_arr],
+            "l1": [f"L1_{x}" for x in l1],
+            "l2": [f"L2_{x}" for x in l2],
+            "l3": [f"L3_{x}" for x in l3],
+            "l4": [f"L4_{x}" for x in l4],
+        }
+    )
+    scores = rng.normal(size=(len(obs), 3))
+    scores[:, 0] += 0.7 * (l1 == 0) + 0.4 * (
+        np.array([int(donor_list[i][1:]) for i in s_arr]) / 5.0
+    )
+    scores[:, 1] += 0.5 * (l2 == 1)
+
+    m = bl.Braidlet.from_scores(
+        scores,
+        obs,
+        donor_key="donor",
+        sample_key="sample",
+        identity_key=["l1", "l2", "l3", "l4"],
+        batch_key="batch",
+    )
+
+    # 1. Direct parity between batched multi-RHS engine and single-group tree_bp_solve_grouped
+    tree = m.tree
+    plan = _tree_level_plan(tree)
+    l_n, m_n = tree.n_leaves, tree.n_nodes
+    omega_sq = np.zeros(m_n, dtype=np.float64)
+    omega_sq[l_n : m_n - 1] = rng.uniform(0.05, 0.3, size=m_n - 1 - l_n)
+    omega_sq[l_n] = 0.0  # exercise zero-variance internal branch
+    tau_sq = rng.uniform(0.05, 0.4, size=l_n)
+    prec_obs = rng.uniform(1.0, 20.0, size=(n_s, l_n))
+    prec_obs[0, 0] = 0.0
+    prec_obs[1, 1:3] = 0.0
+    prec_obs[5:8, 4] = 0.0  # full missing leaf inside an m=3 group
+    r_all = rng.normal(size=(n_s, l_n))
+    gamma = rng.normal(size=l_n)
+    groups = [np.flatnonzero(np.array(donor_list) == f"D{u}") for u in range(6)]
+    buckets = _build_group_buckets(groups, prec_obs)
+
+    for b in buckets:
+        mm = b.m
+        rhs = np.zeros((len(b.groups), mm, l_n, 1 + mm), dtype=np.float64)
+        rhs[:, :, :, 0] = r_all[b.idx_mat]
+        rhs[:, np.arange(mm), :, 1 + np.arange(mm)] = gamma[None, :]
+        res_cov = _tree_bp_grouped_batch(
+            tree, plan, b, rhs, omega_sq, tau_sq, 0.42, need_cov=True, need_diff_res=True
+        )
+        res_fast = _tree_bp_grouped_batch(
+            tree, plan, b, rhs, omega_sq, tau_sq, 0.42, need_cov=False, need_diff_res=False
+        )
+        np.testing.assert_allclose(res_fast["logdet_v"], res_cov["logdet_v"], atol=1e-13)
+        np.testing.assert_allclose(res_fast["p_resid"], res_cov["p_resid"], atol=1e-13)
+        for gi, grp in enumerate(b.groups):
+            ref = tree_bp_solve_grouped(tree, r_all[grp], prec_obs[grp], omega_sq, tau_sq, 0.42)
+            np.testing.assert_allclose(res_cov["logdet_v"][gi], ref.logdet_v, atol=1e-13)
+            np.testing.assert_allclose(res_cov["p_resid"][gi, :, :, 0], ref.p_resid, atol=1e-13)
+            np.testing.assert_allclose(res_cov["diff_res"][gi, :, :, 0], ref.diff_res, atol=1e-13)
+            np.testing.assert_allclose(res_cov["delta_var"][gi], ref.delta_var, atol=1e-13)
+            np.testing.assert_allclose(res_cov["eta_var"][gi], ref.eta_var, atol=1e-13)
+
+    # 2. Exact determinism between n_jobs=1 and n_jobs=2 on multi-tier longitudinal variance
+    v1 = m.variance(tier="all", n_permutations=19, max_exact_loo=6, seed=3, n_jobs=1)
+    v2 = m.variance(tier="all", n_permutations=19, max_exact_loo=6, seed=3, n_jobs=2)
+    pd.testing.assert_frame_equal(v1, v2, check_exact=False, rtol=1e-14, atol=1e-14)
+
+    with pytest.raises(ValueError, match="n_jobs"):
+        m.variance(tier="l4", n_permutations=0, max_exact_loo=0, n_delete_d_folds=0, n_jobs=0)

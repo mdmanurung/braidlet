@@ -2,7 +2,7 @@
 
 **Cell-level hierarchical mixed-effects modeling for multi-tier cell-type composition, cell-intrinsic gene expression, donor abundance–expression coupling, and covariate-adjusted contrasts in population single-cell RNA-seq.**
 
-`braidlet` (v1.1.0) streams raw single-cell `AnnData` or duck-typed `MuData` objects directly from memory or disk (`backed="r"` HDF5) without upstream pseudobulking. The package exposes **6 lazy-loaded top-level exports** (`fit`, `Braidlet`, `DonorProgrammes`, `simulate`, `pl`, `tl`) and requires only NumPy, SciPy, pandas, and AnnData.
+`braidlet` (v1.1.1) streams raw single-cell `AnnData` or duck-typed `MuData` objects directly from memory or disk (`backed="r"` HDF5) without upstream pseudobulking. The package exposes **6 lazy-loaded top-level exports** (`fit`, `Braidlet`, `DonorProgrammes`, `simulate`, `pl`, `tl`) and requires only NumPy, SciPy, pandas, and AnnData.
 
 ## Capabilities
 

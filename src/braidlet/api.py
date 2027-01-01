@@ -760,12 +760,14 @@ class Braidlet:
         max_exact_loo: int = 100,
         n_delete_d_folds: int = 50,
         seed: int = 0,
+        n_jobs: int = 1,
     ) -> pd.DataFrame:
         """Multi-tier variance partitioning ``V_obs = C + A + I + Delta`` with jackknife CIs.
 
         Caches the TLN composition fit and LOO folds once across all features and tiers.
         When ``by`` names a categorical stratum column in ``sample_obs``, fits every
-        stratum independently (zero cross-stratum shrinkage leakage).
+        stratum independently (zero cross-stratum shrinkage leakage). Pass ``n_jobs > 1``
+        (or ``-1`` for all CPUs) to parallelize feature fits across spawned worker processes.
         """
         b_col = self.batch_key if batch_key == "__default__" else batch_key
         if b_col is not None and b_col not in self.stats.sample_obs.columns:
@@ -781,6 +783,7 @@ class Braidlet:
                 max_exact_loo=max_exact_loo,
                 n_delete_d_folds=n_delete_d_folds,
                 seed=seed,
+                n_jobs=n_jobs,
             )
             vdf.insert(0, "stratum", "all")
             self._last_variance = vdf
@@ -809,6 +812,7 @@ class Braidlet:
                 max_exact_loo=max_exact_loo,
                 n_delete_d_folds=n_delete_d_folds,
                 seed=seed,
+                n_jobs=n_jobs,
             )
             v_sub.insert(0, "stratum", lvl)
             frames.append(v_sub)
