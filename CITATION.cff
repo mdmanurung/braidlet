@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+title: "braidlet: Hierarchical decomposition of cell-type composition, intrinsic gene expression, and sub-lineage shifts in population single-cell RNA-seq"
+message: "If you use braidlet in your research, please cite this software."
+type: software
+authors:
+  - family-names: "Manurung"
+    given-names: "Mikhael"
+    alias: "mdmanurung"
+  - name: "braidlet contributors"
+repository-code: "https://github.com/mdmanurung/braidlet"
+url: "https://mdmanurung.github.io/braidlet/"
+abstract: >-
+  braidlet is a cell-level hierarchical mixed-effects framework for population
+  single-cell RNA-seq cohorts. It streams raw UMI counts directly from memory
+  or disk-backed AnnData/MuData objects to partition inter-donor expression
+  variance across cell-type composition, cell-intrinsic expression,
+  interaction, and donor-level abundance-expression coupling identically across
+  arbitrary multi-tier cell ontologies, while providing zero-leakage full-cell
+  contrasts, exact hierarchical lineage decomposition, non-destructive chunked
+  annotation auditing, and external Python/R/HDProVI tool bridges.
+keywords:
+  - single-cell RNA-seq
+  - variance decomposition
+  - differential expression
+  - differential abundance
+  - hierarchical mixed models
+  - gene programs
+  - anndata
+  - empirical bayes
+license: MIT
+version: "1.1.0"
+date-released: "2027-01-01"
