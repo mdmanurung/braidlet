@@ -1,14 +1,13 @@
 # Tutorials
 
-The fastest way to learn `braidlet` is through these executed tutorials. Each notebook runs
-during the documentation build on synthetic cohorts generated with `bl.simulate(...)`, displaying
-reproducible output tables and `bl.pl` figures. For empirical benchmarks and multi-atlas case
-studies on real single-cell cohorts, see {doc}`/user_guide/background/benchmarks_and_validation`
-and {doc}`/user_guide/background/multi_atlas_synthesis`.
+These executed tutorials cover `braidlet` workflows from data ingestion through model fitting,
+contrast analysis, and visualization. Each notebook runs during the documentation build on
+synthetic single-cell cohorts generated with `bl.simulate(...)`, displaying output tables and
+`bl.pl` figures.
 
 :::{note}
-All synthetic tutorials complete in seconds on a single CPU core. For questions or bug reports,
-use the [GitHub issue tracker](https://github.com/mdmanurung/braidlet/issues).
+All synthetic tutorials run in seconds on a single CPU core. Report bugs or request features on
+the [GitHub issue tracker](https://github.com/mdmanurung/braidlet/issues).
 :::
 
 ```{toctree}

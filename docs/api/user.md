@@ -12,7 +12,7 @@ import braidlet as bl
 
 ## Core entry points
 
-`braidlet` v1.0 exposes 6 top-level symbols: {func}`~braidlet.fit`, {class}`~braidlet.Braidlet`,
+`braidlet` exposes six top-level symbols: {func}`~braidlet.fit`, {class}`~braidlet.Braidlet`,
 {class}`~braidlet.DonorProgrammes`, {func}`~braidlet.simulate`, `braidlet.pl`, and
 `braidlet.tl`.
 
@@ -27,12 +27,12 @@ import braidlet as bl
 
 ## Model containers
 
-Fitted cell-level hierarchical mixed models are stored in {class}`~braidlet.Braidlet`
-(constructed via {func}`~braidlet.fit`, {meth}`~braidlet.Braidlet.from_h5ad`,
+{class}`~braidlet.Braidlet` stores detached sufficient statistics and fitted hierarchical models
+(created via {func}`~braidlet.fit`, {meth}`~braidlet.Braidlet.from_h5ad`,
 {meth}`~braidlet.Braidlet.from_hdprovi_drvi`, {meth}`~braidlet.Braidlet.from_scores`, or
 {meth}`~braidlet.Braidlet.load`; see {doc}`/tutorials/quick_start/data_loading` for HDProVI
-DRVI and `MuData` ingestion), and cross-fitted donor gene programs are stored in
-{class}`~braidlet.DonorProgrammes`.
+DRVI and `MuData` ingestion). {class}`~braidlet.DonorProgrammes` stores out-of-fold donor gene
+programs discovered from expression counts.
 
 ```{eval-rst}
 .. autosummary::
@@ -46,12 +46,11 @@ DRVI and `MuData` ingestion), and cross-fitted donor gene programs are stored in
 
 ## Plotting (`bl.pl`)
 
-Six headless `matplotlib` plotting functions (available via `pip install 'braidlet[plot]'`)
-operate directly on a {class}`~braidlet.Braidlet` object (or {class}`~braidlet.tl.BridgeResult`)
-to visualize variance partitioning, hierarchical lineage decomposition, donor-level
+Six headless `matplotlib` plotting functions (installed via `pip install 'braidlet[plot]'`)
+visualize variance partitioning, hierarchical lineage decomposition, donor-level
 abundance–expression coupling, exposure contrasts, cell-type estimates, and concordance with
-external methods. Each function returns a `matplotlib` `Figure` and optionally writes `.pdf`,
-`.png`, and source-data `.csv` files when `save=...` is supplied.
+external tools. Each returns a `matplotlib` `Figure` and optionally exports `.pdf`, `.png`,
+and source-data `.csv` files when `save=...` is provided.
 
 ```{eval-rst}
 .. autosummary::

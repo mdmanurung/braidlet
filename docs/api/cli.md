@@ -1,13 +1,13 @@
 # Command-Line Interface (CLI)
 
-Installing `braidlet` provides the `braidlet` command-line executable with two lazy-loaded
-subcommands (`fit` and `demo`). Running `braidlet --help` starts immediately without importing
-`numpy`, `anndata`, or `matplotlib`.
+Installing `braidlet` provides the `braidlet` executable with two lazy-loaded subcommands
+(`fit` and `demo`). Running `braidlet --help` exits immediately without importing `numpy`,
+`anndata`, or `matplotlib`.
 
 ## `braidlet demo`
 
-Simulate and analyze a built-in synthetic single-cell cohort (including the two-tier
-`hierarchical` scenario) and optionally export headless PDF and PNG figures:
+Simulate and analyze a built-in synthetic single-cell cohort and optionally export headless
+PDF and PNG figures:
 
 ```bash
 braidlet demo \
@@ -22,10 +22,9 @@ Available `--scenario` choices: `composition_only`, `activity_only`, `amplify`, 
 
 ## `braidlet fit`
 
-Stream an `.h5ad` file directly in read-only backed mode (`backed="r"`), fit the unified v1.0
-cell-level hierarchical mixed model, save immutable offline sufficient statistics
-(`manifest.json` and CSV/NPZ tables), and optionally run variance partitioning, exposure
-contrasts, hierarchical lineage decomposition, and headless figure generation:
+Stream an `.h5ad` file in read-only backed mode (`backed="r"`), fit the hierarchical mixed
+model, save detached sufficient statistics and tables to `--out`, and optionally run exposure
+contrasts and headless figure export:
 
 ```bash
 braidlet fit counts.h5ad \
@@ -52,23 +51,25 @@ braidlet fit counts.h5ad \
    * - ``--identity-key COL [COL ...]`` (required)
      - One or more cell-type annotation columns in ``adata.obs``, ordered from coarse to fine.
    * - ``--identity-tree FILE``
-     - Optional JSON file mapping ``{child: parent}`` relationships for single-column cell-type ontologies.
+     - Optional JSON file mapping ``{child: parent}`` relationships for single-column ontologies.
    * - ``--sample-key COL``
-     - Sample or visit identifier column for longitudinal repeated-measures models with a ``(1|donor)`` random intercept.
+     - Sample or visit identifier column for repeated-measures designs with a donor random intercept.
    * - ``--batch-key COL`` / ``--batch-mode adjust|unadjusted``
-     - Technical batch or pool column and restricted maximum likelihood (REML) random-effects or fixed-effects batch adjustment under the law of total variance (default ``adjust``).
+     - Technical batch or pool column and batch adjustment mode (default ``adjust``).
    * - ``--by COL``
      - Categorical stratification column for independent within-stratum variance partitioning.
    * - ``--exposure COL`` / ``--ref VAL`` / ``--contrast-groups REF ALT``
-     - Binary or continuous exposure specification for zero-leakage contrasts and bottom-up hierarchical lineage decomposition.
+     - Binary or continuous exposure specification for contrast and hierarchical lineage analysis.
    * - ``--covariates COL [...]``
-     - Nuisance covariate columns adjusted in both the tree-structured logistic-normal composition model and the univariate weighted or generalized least-squares cell-intrinsic expression model.
+     - Covariate columns adjusted in composition and cell-intrinsic expression contrast models.
    * - ``--gene-sets GMT`` / ``--scores-obsm KEY`` / ``--scores-obs COL [...]`` / ``--genes G [...]`` / ``--programmes auto|K``
-     - Feature source: curated Gene Matrix Transposed (GMT) gene sets, precomputed cell scores, individual genes, or Stage-1 out-of-fold donor gene-program discovery.
+     - Feature source: GMT gene sets, precomputed cell scores, individual genes, or donor gene-program discovery.
    * - ``--on-collision error|disambiguate``
-     - Strict tree validation (default ``error``) or automatic ``parent::child`` qualification for shared labels in directed acyclic graph (DAG) ontologies.
-   * - ``--size-factors scran|library`` / ``--layer`` / ``--use-raw`` / ``--normalized``
-     - Expression matrix source and per-cell normalization mode.
+     - Reject shared labels across parents (default ``error``) or qualify them as ``parent::child``.
+   * - ``--size-factors scran|library`` / ``--layer`` / ``--use-raw`` / ``--normalized`` / ``--gene-symbol-col``
+     - Expression matrix source, optional gene symbol column in ``adata.var``, and normalization mode.
    * - ``--n-permutations P`` / ``--plots`` / ``--seed S`` / ``--threads N``
-     - Permutation count, headless Okabe–Ito figures, random-number generator seed, and BLAS/OpenMP thread limit (default ``1``).
+     - Permutation count, optional headless figures, random seed, and BLAS/OpenMP thread limit (default ``1``).
+   * - ``--out DIR`` (required)
+     - New output directory for saved model files, summary tables, ``run.json``, and optional ``figures/``.
 ```

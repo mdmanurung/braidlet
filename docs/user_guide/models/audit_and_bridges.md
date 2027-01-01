@@ -1,73 +1,60 @@
-# Chunked Four-Mode Annotation Audit and Ecosystem Bridges
+# Annotation Audits, External Bridges, and HDProVI DRVI
 
-`braidlet` enforces a strict **separation principle**: cell-type composition and cell-intrinsic
-expression estimates derived from discrete cell-type assignments are never altered by soft
-classifier probabilities or confidence-score filtering, both of which introduce systematic bias
-when annotation uncertainty shifts across disease states or batches. Instead,
-`m.annotation_audit(adata, ...)` quantifies annotation uncertainty non-destructively, while
-`m.bridge(...)` aligns `braidlet` outputs with external differential expression, differential
-abundance, and neighborhood analysis tools.
+`braidlet` separates cell-type inference from annotation quality control: primary estimates
+always use discrete cell labels and are never altered by soft probabilities or confidence
+filtering. Instead, {meth}`~braidlet.Braidlet.annotation_audit` quantifies assignment
+uncertainty non-destructively, {meth}`~braidlet.Braidlet.bridge` aligns external result
+tables, and {meth}`~braidlet.Braidlet.from_hdprovi_drvi` ingests HDProVI DRVI programs.
 
 :::{figure} figures/audit_and_bridges_model.png
 :align: center
 :alt: Four-mode chunked annotation audit and external differential expression, differential abundance, Milo, and LEMUR adapters
 :class: img-fluid
 
-Four-mode chunked streaming annotation audit (`0.2 MiB` resident-memory increase across 1.25M
-cells, left) and unified external-tool adapters in `m.bridge()` (right).
+Overview of four-mode chunked streaming in `m.annotation_audit()` (left) and external-tool
+adapters in `m.bridge()` (right).
 :::
 
-## Four-mode chunked `annotation_audit()`
+## Four-mode annotation audit (`m.annotation_audit`)
 
-`m.annotation_audit()` streams cells in `16,384`-row chunks (running in `11.5 s` and
-increasing resident memory by `0.2 MiB` on `1.25M` cells) and supports four uncertainty input
-modes:
+Call `m.annotation_audit(adata, ...)` (or pass `audit_*` arguments during `bl.fit()`) to
+stream cells in chunks using one of four uncertainty inputs:
 
-1. **Leaf assignment probabilities (`probs_obsm`)**: Aligns DataFrame columns by cell-type
-   label and computes the top-two assignment-uncertainty margin (as in ESCHR),
-   $u_i = 1 - (q_{i,(1)} - q_{i,(2)})$, the $D$-tier chain-rule entropy
-   $H(L\mid i) = H(P\mid i) + H(L\mid P, i)$, directed boundary spillover across active sibling
-   pairs ($\Delta M_{s,jk}$), and worst-case static and differential expression leakage bounds
-   ($M_{jk}|\hat\mu_k - \hat\mu_j|$).
-2. **Per-tier scalar confidence scores (`conf_obs`)**: Accepts cell-level mapping scores per
-   ontology tier, such as Azimuth multi-level confidence scores.
-3. **Per-tier probability marginals (`tier_probs_obsm`)**: Accepts multi-level posterior
-   probabilities, such as `schist` outputs, and automatically evaluates cross-tier marginal
-   coherence (issuing a warning when the $L_1$ discrepancy exceeds `0.05`).
-4. **Nearest-neighbor graph only (`connectivities_obsp`)**: Removes self-loops ($W_{ii} = 0$)
-   and streams one-step sparse matrix multiplication, $\tilde Q = D_W^{-1} W Z_{\text{hard}}$,
-   to estimate local boundary mixing without calibrated probabilities
-   (`calibrated_probs=False`).
+1. **`probs_obsm`**: Leaf assignment probabilities (DataFrame columns aligned by label),
+   computing top-two confidence margins, per-tier entropy, directed cross-label spillover,
+   and expression leakage bounds.
+2. **`conf_obs`**: Mapping of `{tier: obs_column}` holding per-tier scalar confidence scores
+   (for example, Azimuth mapping scores).
+3. **`tier_probs_obsm`**: Mapping of `{tier: obsm_key}` holding per-tier probability marginals
+   (for example, `schist`), with an automatic cross-tier marginal coherence check.
+4. **`connectivities_obsp`**: Sparse nearest-neighbor graph estimating local boundary mixing
+   without calibrated probabilities (`calibrated_probs=False`).
 
-When `cell_scores` are supplied, `m.annotation_audit()` estimates the threshold-free
-within-subtype slope of cell-intrinsic expression against assignment uncertainty,
-$\hat\beta_{sc,r} = \operatorname{Cov}_{i \in (s,c)}(y_{ir}, u_i) / \operatorname{Var}_{i \in (s,c)}(u_i)$,
-to distinguish boundary spillover from uniform cell-intrinsic expression changes. It also
-proposes an advisory unconfounded frontier, `recommended_frontier` ($\mathcal{F}_{\text{qc}}$),
-and attaches non-destructive `telescoping_qc_status` flags (`clean`, `caution_bleed`, or
-`artifact_risk`) when passed to `m.telescoping(audit=True)`.
+Supply `cell_scores` to estimate within-leaf expression-versus-uncertainty slopes, inspect
+`audit.recommended_frontier` for an advisory unconfounded resolution, and pass `audit=True` to
+`m.telescoping()` to attach `clean`, `caution_bleed`, or `artifact_risk` flags. In v1.1, when
+`covariates` or `batch_key` contain missing values, `annotation_audit()` drops only affected
+samples with a warning rather than discarding all covariates.
 
-## Unified ecosystem bridge (`m.bridge`)
+## Ecosystem bridges (`m.bridge`)
 
-`m.bridge(de=..., da=..., milo=..., milode=..., lemur=...)` automatically ingests standard
-result tables from widely used single-cell analysis packages:
+Call `m.bridge(de=..., da=..., milo=..., milode=..., lemur=...)` to compare `braidlet`
+outputs against external tools and plot concordance with {func}`~braidlet.pl.bridge`:
 
-- **Differential expression**: `PyDESeq2` (`dict[cell_type, DataFrame]`, `MultiIndex`, or
-  DataFrame), `DESeq2`, `dreamlet`, `edgeR`, `scanpy.get.rank_genes_groups_df`, and
-  `HDProVI.differential_expression` (`eb_lfc`, `eb_fdr`, `eb_pvalue`, auto-unwrapping
-  `{"rna": DataFrame, "protein": DataFrame}` dicts).
-- **Differential abundance**: `crumblr` (including tables with an unnamed string index),
-  `scCODA` (`Inclusion probability`), `propeller`, and `HDProVI.differential_abundance_test`
-  (`log2fc`, `pvalue`, `padj`).
+- **Differential expression (`de`)**: `PyDESeq2` (`dict[cell_type, DataFrame]`, `MultiIndex`,
+  or DataFrame), `DESeq2`, `dreamlet`, `edgeR`, `scanpy`, and `HDProVI` (auto-unwrapping
+  `{"rna": df, "protein": df}` dicts).
+- **Differential abundance (`da`)**: `crumblr`, `scCODA`, `propeller`, and `HDProVI`.
 - **Neighborhood analyses**: `Milo` (`nhood_adata.obs` or `mdata["milo"].obs`), `miloDE`, and
   `LEMUR` (`find_de_neighborhoods`).
-- **HDProVI DRVI decoder programs**: {meth}`~braidlet.Braidlet.from_hdprovi_drvi` (or
-  {func}`~braidlet.fit` with `drvi=...`) and {func}`~braidlet.tl.adapt_hdprovi_drvi` ingest
-  multi-seed `consensus_drvi_programs()` and single-seed `get_split_effects()` outputs with zero
-  `hdprovi`/`torch`/`mudata` dependencies, defaulting to count-space projection onto raw UMI
-  counts (`score_source="raw_counts"`) for shrinkage-free formal donor-level inference and
-  supporting opt-in neural posterior knockout usages (`score_source="usage"`, with an explicit
-  caveat warning). Use {func}`~braidlet.tl.adapt_hdprovi_split_tests` to align
-  `HDProVI.test_split_effects()` tables alongside `braidlet` contrasts.
 
-Cross-method concordance can be plotted directly with {func}`~braidlet.pl.bridge`.
+## HDProVI DRVI programs (`from_hdprovi_drvi`)
+
+Use {meth}`~braidlet.Braidlet.from_hdprovi_drvi` (or `bl.fit(..., drvi=...)`) to fit multi-seed
+`consensus_drvi_programs()` or single-seed `get_split_effects()` outputs without installing
+`hdprovi`, `torch`, or `mudata`. Duck-typed `MuData` inputs are row-aligned to `mdata.obs`
+for `modality` (default `"rna"`). Under `score_source="auto"` (default), positive gene weights
+project onto raw UMI counts (`"raw_counts"`) for formal donor-level inference; `"usage"`
+(consensus) and `"z"` (single-seed) are opt-in neural posterior modes that emit a caveat
+warning. Pair with {func}`~braidlet.tl.adapt_hdprovi_split_tests` to align
+`HDProVI.test_split_effects()` tables alongside `braidlet` contrasts.

@@ -12,10 +12,9 @@ import braidlet as bl
 
 ## Streaming, ontologies & annotation audits
 
-Single-pass extract-and-detach streaming (supporting read-only backed HDF5 files with
-`backed="r"`), strict multi-tier cell-type ontology trees, and four-mode annotation
-quality-control (QC) audits processed in `16k`-row chunks (`0.2 MiB` resident set size [RSS]
-delta at `1.25M` cells).
+Low-level utilities for chunked extraction of detached sufficient statistics from `AnnData`
+(including `backed="r"` HDF5 files) or precomputed score arrays, multi-tier cell-type
+hierarchy validation, and annotation quality-control audits.
 
 ```{eval-rst}
 .. autosummary::
@@ -41,9 +40,9 @@ delta at `1.25M` cells).
 
 ## Stage-1 program discovery & normalization
 
-Decoupled upstream cross-fitted donor gene-program discovery, pooled `scran` and library-size
-normalization factors, donor-level gene screening, species-aware technical gene filters, and
-Gene Matrix Transposed (GMT) gene-set scoring.
+Utilities for pooled `scran` and library-size normalization, donor-level moments, gene
+screening, out-of-fold donor gene-program discovery, technical gene filtering, and GMT
+gene-set scoring.
 
 ```{eval-rst}
 .. autosummary::
@@ -71,11 +70,10 @@ Gene Matrix Transposed (GMT) gene-set scoring.
 
 ## External tool adapters
 
-Schema adapters connecting external differential expression (`PyDESeq2` dictionaries and
-`MultiIndex` tables, `DESeq2`, `dreamlet`, `edgeR`, `scanpy`, `HDProVI`), differential
-abundance (`crumblr` with unnamed indices, `scCODA`, `propeller`, `HDProVI`),
-neighborhood-level (`Milo`, `miloDE`, `LEMUR`), and HDProVI DRVI split-additive RNA decoder
-outputs to {class}`braidlet.Braidlet` and {meth}`braidlet.Braidlet.bridge`.
+Schema adapters mapping differential expression (`PyDESeq2`, `DESeq2`, `dreamlet`, `edgeR`,
+`scanpy`, `HDProVI`), differential abundance (`crumblr`, `scCODA`, `propeller`, `HDProVI`),
+neighborhood-level (`Milo`, `miloDE`, `LEMUR`), and HDProVI DRVI decoder outputs to
+{class}`braidlet.Braidlet` and {meth}`braidlet.Braidlet.bridge`.
 
 ```{eval-rst}
 .. autosummary::

@@ -1,133 +1,100 @@
 # Interpreting Results
 
-This guide explains how to interpret `braidlet` v1.0.0 outputs: tier-invariant variance shares,
-donor-level abundance–expression coupling, adaptive-frontier contrasts, hierarchical lineage
-decompositions, and chunked annotation audit flags.
+This reference summarizes the main output columns and diagnostic flags returned by
+`m.variance()`, `m.contrast()`, `m.telescoping()`, `m.annotation_audit()`, `m.bridge()`, and
+`Braidlet.from_hdprovi_drvi()`.
 
-## Multi-tier variance decomposition (`m.variance(tier="all")`)
+## Variance partitioning (`m.variance`)
 
-- **Variance shares (`*_share`)**: Always compare programmes and cohorts using proportions of
-  `observed` variance ($V_{\text{obs}}$) rather than raw variances, which depend on score scale.
-- **Exact tier conservation**: Because every coarse tier aggregates the same full leaf-level
-  posterior expectation, `observed` variance ($V_{\text{obs}}$) remains identical across all
-  ontology tiers (numerical tolerance $< 10^{-12}$). Moving from a coarse tier $t_1$ to a finer
-  tier $t_2$ redistributes variance between cell-type composition and cell-intrinsic expression
-  with exact four-term conservation: $\Delta C + \Delta A + \Delta I + \Delta\Delta = 0$.
-- **Donor-level abundance–expression coupling ($\Delta$)**:
-  - $\Delta > 0$ (amplification): donors whose cell-type composition elevates the programme
-    score also tend to exhibit higher cell-intrinsic expression within those cell types.
-  - $\Delta < 0$ (buffering): cell-type abundance and cell-intrinsic expression vary in
-    opposite directions across donors, dampening bulk variance.
-  - $\Delta \approx 0$ is purely descriptive and does not establish statistical independence.
-- **Permutation test (`delta_perm_p`, `delta_vs_perm`)**: Computes an exact two-sided batch- or
-  subject-blocked permutation $p$-value comparing observed $\Delta$ against the finite-$D$ null
-  expectation $-I / (D - 1)$. Returns `NaN` when `n_exch_blocks == 0` (every donor occupies a
-  singleton batch or subject block).
-- **Jackknife standard errors and 95% confidence intervals**: Every variance component and
-  share includes leave-one-donor (or delete-$d$ cluster) jackknife standard errors and 95%
-  confidence intervals (`*_low`, `*_high`). Treat intervals crossing zero as inconclusive,
-  particularly when the number of independent biological donors is small ($U < 30$).
-- **Batch adjustment (`batch_mode="adjust"`)**: Fits restricted maximum likelihood `(1|batch)`
-  random effects in both the tree-structured logistic-normal composition model and the
-  three-level Gaussian expression mixed model using a scale-profiled intraclass-correlation
-  M-step, then removes between-batch variance via the Law of Total Variance. Comparing
-  `observed` with `v_obs_unadjusted` quantifies between-batch variance inflation without
-  overfitting fixed batch effects.
+- **Variance shares (`composition_share`, `activity_share`, `interaction_share`,
+  `delta_share`)**: Compare programs and cohorts using shares of `observed` variance rather
+  than raw variances, which depend on score scale. Across tiers (`tier="all"`), `observed`
+  remains identical while variance redistributes among the four components.
+- **Abundance–expression coupling (`delta`)**: Positive `delta` indicates amplification
+  (donors whose composition elevates the score also show higher cell-intrinsic expression);
+  negative `delta` indicates buffering; values near zero are descriptive and do not establish
+  independence. Check `delta_perm_p` and `delta_vs_perm` (`NaN` when no exchangeable batch
+  or subject block has size $\ge 2$).
+- **Uncertainty and batch adjustment**: Inspect leave-one-donor (or delete-$d$) jackknife 95%
+  confidence intervals (`*_low`, `*_high`); treat intervals spanning zero as inconclusive,
+  especially in cohorts of fewer than 30 donors. Compare `observed` against `v_obs_unadjusted`
+  under `batch_mode="adjust"` to quantify between-batch variance removed.
 
-## Zero-leakage contrasts and the residual lineage category (`m.contrast()`)
+## Exposure contrasts (`m.contrast`)
 
-- **Adaptive frontier $\mathcal{F}$ and residual lineage pooling**: `braidlet` traverses the
-  ontology top-down according to unique biological donor support (`min_donors_per_arm`). Sparse
-  fine subtypes that lack sufficient donor support are aggregated into explicit residual
-  lineage categories (`Parent::other`), maintaining **100% cell retention**
-  (`excluded_fraction_mass == 0.0`). Synthetic `P::other` nodes remain in the compositional
-  simplex and the hierarchical lineage decomposition, but are excluded from leaf-level multiple
-  testing (`bh_excluded=True`) so they do not dilute leaf-level Benjamini–Hochberg false
-  discovery rate control.
-- **Kitagawa–Oaxaca three-way and Shapley decomposition (`con.donor_split`)**:
-  - `direct_ref`: $\sum_{u \in \mathcal{F}} q_{0u}(m_{1u} - m_{0u})$ — within-subtype
-    cell-intrinsic expression shift evaluated at reference composition.
-  - `indirect_ref`: $\sum_{u \in \mathcal{F}} (q_{1u} - q_{0u}) m_{0u}$ — cell-type
-    compositional shift evaluated at reference cell-intrinsic expression.
-  - `interaction_shift`: $\sum_{u \in \mathcal{F}} (q_{1u} - q_{0u})(m_{1u} - m_{0u})$ — joint
-    shift in composition and cell-intrinsic expression.
-  - Exact identities: `total == direct_ref + indirect_ref + interaction_shift`,
-    `activity == direct_ref + 0.5 * interaction_shift`,
-    `composition == indirect_ref + 0.5 * interaction_shift`, and
-    `bulk_shift == total + pairing_cov_shift` (where `pairing_cov_shift` reflects
-    exposure-associated changes in donor-level abundance–expression coupling).
-  - For continuous exposures (`exposure_type="continuous"`), `total == composition + activity`
-    yields the exact product-rule slope per +1 unit of exposure (`direct_ref == activity`,
-    `indirect_ref == composition`, `interaction_shift == 0`).
-- **Simpson's cancellation**: Occurs when `total` or `bulk_shift` is near zero (non-significant
-  in bulk), yet `activity` (cell-intrinsic expression) and `composition` have large effects of
-  opposite sign, with at least one component statistically significant under the **Louis
-  observed-information expectation-maximization wild-cluster bootstrap**.
+- **Donor-level split (`con.donor_split`)**: Reports `bulk_shift`, `total`, `composition`,
+  `activity`, `direct_ref`, `indirect_ref`, `interaction_shift`, and `pairing_cov_shift`
+  (`bulk_shift == total + pairing_cov_shift`), with wild-cluster bootstrap `*_p` and `*_fdr`.
+  For continuous exposures, values are per-unit slopes and `interaction_shift == 0`.
+  Near-zero `total` alongside large, opposing, significant `composition` and `activity`
+  indicates Simpson's cancellation.
+- **Cell-type table (`con.celltypes`)**: Reports per-node proportions (`q_ref`, `q_alt`,
+  `prop_shift`), centered log-ratio shifts (`clr_shift`, `clr_fdr`), and cell-intrinsic
+  expression shifts (`activity_shift`, `activity_fdr`). Sparse siblings pooled into
+  `Parent::other` carry `is_composite=True` and `is_leaf=False`, keeping
+  `excluded_fraction_mass == 0.0` while staying excluded from leaf-level BH-FDR denominators.
 
-## Hierarchical lineage decomposition (`m.telescoping()`)
+## Hierarchical lineage decomposition (`m.telescoping`)
 
-For every interior parent lineage $P$ resolved into child subtypes $c \in \text{ch}(P)$,
-`m.telescoping()` recursively decomposes the parent's apparent cell-intrinsic expression shift
-into two exact components:
+For each resolved parent lineage, `m.telescoping()` splits `parent_activity_shift` into
+`child_intrinsic_shift` (within-subtype expression change) and `sublineage_turnover_shift`
+(fine-subtype compositional shift), summarizing the compositional share in
+`turnover_abs_share`. Comparing `parent_activity_shift` against `direct_gls_parent_shift`
+yields `parent_pairing_gap` (shifts in within-parent abundance–expression coupling). High
+`turnover_abs_share` (for example, `> 0.70`) indicates that fine-subtype compositional shifts
+account for most of the apparent parent-level expression shift, whereas low values (`< 0.30`)
+point to shared within-subtype changes. This decomposition is descriptive and does not
+distinguish physical subpopulation replacement from state transitions across
+expression-defined boundaries.
 
-- **`intrinsic_activation`** ($\Delta \mu_P^{\text{intrinsic}}$): weighted within-subtype
-  cell-intrinsic expression shifts across the child populations.
-- **`sublineage_turnover`** ($\Delta \mu_P^{\text{comp}}$): fine-subtype compositional
-  shifts in conditional child proportions $p_{c \mid P}$ weighted by baseline child expression
-  means.
-- **`parent_pairing_gap`** and **`direct_gls_parent_shift`**: compare the exact midpoint
-  hierarchical decomposition (`max_telescoping_residual < 1e-15`) against the direct
-  parent-level generalized least-squares fit, isolating exposure-associated changes in
-  within-parent donor-level abundance–expression coupling.
+## Annotation audits, bridges, and HDProVI DRVI
 
-A coarse lineage with `intrinsic_share > 0.70` indicates that most of the parent-level
-expression shift reflects shared cell-intrinsic changes within its annotated subtypes, whereas
-`turnover_share > 0.70` indicates that the apparent parent-level differential expression signal
-is largely accounted for by fine-subtype compositional shifts. Because this algebraic
-decomposition is descriptive, a high `turnover_share` is compatible with either physical
-replacement of distinct subpopulations or transcriptional state transitions across
-expression-defined subtype boundaries, and does not establish causal mediation or lineage fate.
+- **Annotation audit (`m.annotation_audit`)**: Inspect `audit.nodes` (`differential_drop_flag`,
+  `batch_drift_flag`), `audit.edges` (`bleed_flag`, `max_static_leakage_bound`,
+  `max_diff_leakage_bound`), `audit.recommended_frontier`, and
+  `audit.diagnostics["marginal_coherence_l1"]` (for `tier_probs_obsm`). Passing `audit=True`
+  to `m.telescoping()` appends `bleed_turnover_bound`, `bleed_fragility_ratio`, and
+  `telescoping_qc_status` (`clean`, `caution_bleed`, `artifact_risk`) without altering
+  primary estimates.
+- **External bridges (`m.bridge`)**: Inspect `programme_de` (`de_overlap_frac`,
+  `mean_signed_log2fc`), `identity_da` (`external_clr_shift` vs. `braidlet_clr_shift`), and
+  `milo_activity` (`milo_bidirectional`, `activity_mechanism`). When adapting LEMUR tables
+  via `bl.tl.adapt_lemur()`, check `localized_did_de` for sub-state effects diluted in
+  lineage-wide pseudobulk DE.
+- **HDProVI DRVI (`from_hdprovi_drvi`)**: Check `m.metadata["hdprovi_drvi"]["posterior_caveat"]`
+  (`False` for default `score_source="raw_counts"`; `True` for opt-in `"usage"` or `"z"`,
+  where *P* values and intervals are exploratory because of variational shrinkage) and
+  `m.programme_checks` (`technical_flag`, `technical_checked`, `reproducibility`).
 
-## Chunked annotation audit (`m.annotation_audit()`)
-
-`m.annotation_audit()` non-destructively evaluates cell-type assignment uncertainty
-(`probs_obsm`, `conf_obs`, `tier_probs_obsm`) or zero-diagonal $k$-nearest-neighbor graph
-connectivity (`connectivities_obsp`) in `16k`-row chunks:
-
-- **`bleed_flag=True` and `telescoping_qc_status`**: Flag parent lineages where boundary
-  spillover between sibling states reaches the same magnitude as the observed fine-subtype
-  compositional shift or cell-intrinsic expression shift (reported by `soft_hard_ratio`,
-  `sibling_boundary_rate`, and `max_continuum_bleed`), without altering the discrete-assignment
-  estimates of the cell-level hierarchical mixed model.
-- **`marginal_coherence_l1`**: Evaluates probability coherence between consecutive observed
-  ontology tiers in Mode C (`tier_probs_obsm`).
-
-## Summary diagnostic flags
+## Quick-reference diagnostic flags
 
 ```{eval-rst}
 .. list-table::
-   :widths: 28 24 48
+   :widths: 28 28 44
    :header-rows: 1
 
    * - Flag / column
      - Location
-     - What to check
-   * - ``technical_flag=True``
-     - ``m.discovery.technical``
-     - >30% of the top-50 gene loading mass falls in technical gene families (e.g., immediate-early stress genes ``FOS/JUNB/DUSP1``) or the programme score correlates with donor log library size at :math:`|\rho| > 0.5`.
-   * - ``crossfit_min_cosine < 0.8``
-     - ``m.discovery.reproducibility``
-     - The gene programme did not align reproducibly across cross-fit donor halves; treat downstream variance and contrast decompositions as exploratory.
+     - Interpretation
+   * - ``technical_flag=True`` / ``technical_checked=False``
+     - ``m.programme_checks``
+     - Program loads on technical gene families or correlates with library size or batch; ``technical_checked=False`` marks single-seed DRVI imports without upstream technical metrics.
+   * - ``reproducibility < 0.8``
+     - ``m.programme_checks``
+     - Low cross-fit donor-half alignment (discovered programs) or low multi-seed consensus stability (DRVI); treat downstream decompositions as exploratory.
+   * - ``posterior_caveat=True``
+     - ``m.metadata["hdprovi_drvi"]``
+     - Fitted from opt-in neural posterior scores (``"usage"`` or ``"z"``); use default ``score_source="raw_counts"`` for formal donor-level inference.
    * - ``observed / v_obs_unadjusted < 0.8``
      - ``m.variance(batch_mode="adjust")``
-     - Substantial between-batch variance (>20% of raw variance) was removed by restricted maximum likelihood ``(1|batch)`` posterior random-effects batch adjustment.
-   * - ``is_other_pool=True`` / ``bh_excluded=True``
+     - More than 20% of raw donor variance was between-batch variance removed by random-effects batch adjustment.
+   * - ``is_composite=True`` / ``is_leaf=False``
      - ``con.celltypes``
-     - Sparse child subtypes were pooled into the residual lineage category ``Parent::other`` to maintain 100% cell retention without inflating leaf-level Benjamini–Hochberg false discovery rate control.
+     - Sparse child subtypes were pooled into ``Parent::other`` to retain 100% of cells without inflating leaf-level BH-FDR control.
    * - ``telescoping_qc_status`` / ``bleed_flag``
-     - ``m.annotation_audit()``
-     - Boundary overlap or continuum spillover between sibling subtypes may confound fine-subtype compositional shifts versus cell-intrinsic expression shifts for the flagged parent lineage.
+     - ``m.telescoping(audit=True)`` / ``audit.edges``
+     - Sibling boundary spillover may confound fine-subtype compositional shifts versus cell-intrinsic expression changes for that parent lineage.
    * - ``milo_bidirectional=True`` / ``localized_did_de=True``
-     - ``m.bridge()`` (Milo / LEMUR)
-     - Opposing Milo neighborhood differential abundance across sub-clusters within one coarse lineage, or sub-state LEMUR difference-in-differences differential expression diluted in lineage-wide pseudobulk differential expression.
+     - ``bridge.milo_activity`` / ``adapt_lemur()``
+     - Opposing Milo neighborhood DA within one lineage, or localized LEMUR sub-state DE diluted in lineage-wide pseudobulk tests.
 ```
