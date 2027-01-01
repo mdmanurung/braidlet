@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble clean, numbered Supplementary Tables (S00-S25) + MANIFEST.md for submission.
+"""Assemble clean, numbered Supplementary Tables (S00-S26) + MANIFEST.md for submission.
 
 Cleans legacy all-NaN placeholder columns/rows (v09_* in S01 and S02), converts the
 falsification-gates JSON (F1b, F2, F3_scale) into Table_S00_falsification_gates.csv,
@@ -20,11 +20,18 @@ from pathlib import Path
 
 import pandas as pd
 
+import braidlet as bl
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _resolve_src(rel_path: str) -> Path:
+    p = Path(rel_path)
+    return p if p.is_absolute() else (REPO_ROOT / p)
+
 
 def _write_s00(out_dir: Path) -> list[dict]:
-    src = Path("runs/v1_validation/gates/falsification_gates_summary.json")
-    if not src.exists():
-        return []
+    src = _resolve_src("runs/v1_validation/gates/falsification_gates_summary.json")
     raw = json.loads(src.read_text())
     rows = []
     for gate in ("F1b", "F2", "F3_scale"):
@@ -35,7 +42,7 @@ def _write_s00(out_dir: Path) -> list[dict]:
                     "gate": gate,
                     "metric": k,
                     "value": v,
-                    "braidlet_version": raw.get("braidlet_version", "1.0.0"),
+                    "braidlet_version": raw.get("braidlet_version", bl.__version__),
                     "infer_tree_status": raw.get("infer_tree_status", ""),
                 }
             )
@@ -46,7 +53,7 @@ def _write_s00(out_dir: Path) -> list[dict]:
         {
             "table": "S00",
             "file": dest.name,
-            "source": str(src),
+            "source": str(src.relative_to(REPO_ROOT)),
             "rows": len(df),
             "cols": df.shape[1],
             "description": (
@@ -65,18 +72,26 @@ def _copy_csv(
     out_dir: Path,
     *,
     drop_all_nan_cols: bool = False,
-    drop_all_nan_data_rows: bool = False,
+    drop_legacy_empty_rows: bool = False,
 ) -> list[dict]:
-    src = Path(src_path)
-    if not src.exists():
-        return []
+    src = _resolve_src(src_path)
     dest = out_dir / dest_name
-    if drop_all_nan_cols or drop_all_nan_data_rows:
+    if drop_all_nan_cols or drop_legacy_empty_rows:
         df = pd.read_csv(src)
         if drop_all_nan_cols:
-            df = df.dropna(axis=1, how="all")
-        if drop_all_nan_data_rows and df.shape[1] > 1:
-            df = df.dropna(subset=list(df.columns[1:]), how="all")
+            all_nan_cols = [c for c in df.columns if df[c].isna().all()]
+            if all_nan_cols:
+                print(f"[{table_id}] Dropping all-NaN columns: {all_nan_cols}")
+                df = df.drop(columns=all_nan_cols)
+        if drop_legacy_empty_rows and df.shape[1] > 1:
+            metric_cols = [
+                c for c in df.columns[1:] if c != "ASDC_estimable_rate"
+            ] or list(df.columns[1:])
+            empty_mask = df[metric_cols].isna().all(axis=1)
+            if bool(empty_mask.any()):
+                dropped = df.loc[empty_mask, df.columns[0]].astype(str).tolist()
+                print(f"[{table_id}] Dropping empty legacy rows: {dropped}")
+                df = df.loc[~empty_mask].reset_index(drop=True)
         df.to_csv(dest, index=False)
         rows, cols = df.shape
     else:
@@ -87,7 +102,7 @@ def _copy_csv(
         {
             "table": table_id,
             "file": dest.name,
-            "source": str(src),
+            "source": str(src.relative_to(REPO_ROOT)),
             "rows": rows,
             "cols": cols,
             "description": description,
@@ -96,8 +111,26 @@ def _copy_csv(
 
 
 def main() -> None:
-    out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("runs/v1_supplementary_tables")
+    out_dir = (
+        Path(sys.argv[1]) if len(sys.argv) > 1 else (REPO_ROOT / "runs/v1_supplementary_tables")
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Validate core inputs before unlinking any existing bundled tables.
+    required_check = [
+        "runs/v1_validation/gates/falsification_gates_summary.json",
+        "runs/v1_validation/nb_suite/s1_sparsity_closure.csv",
+        "runs/v1_validation/nb_suite/s2_sparse_contrasts.csv",
+        "runs/v1_validation/r_h2h/track2_r_vs_braidlet.csv",
+        "runs/v1_solid_tissue/curated_variance_tiers.csv",
+        "runs/v1_solid_tissue/unsupervised_variance_tiers.csv",
+    ]
+    missing_core = [p for p in required_check if not _resolve_src(p).exists()]
+    if missing_core:
+        raise FileNotFoundError(
+            f"Missing required source tables under {REPO_ROOT}: {missing_core}"
+        )
+
     for old in out_dir.glob("Table_S*.csv"):
         old.unlink()
 
@@ -128,7 +161,7 @@ def main() -> None:
                 "vs multivariate pooling control (empty legacy row stripped)"
             ),
             out_dir,
-            drop_all_nan_data_rows=True,
+            drop_legacy_empty_rows=True,
         )
     )
     entries.extend(
@@ -524,30 +557,196 @@ def main() -> None:
             "runs/v1_validation/r_h2h/lemur_nhoods.csv",
             "R/Bioconductor: LEMUR 1.11.1 3,000-HVG neighborhood DE on Stephenson",
         ),
+        # S25a-S25y: HLCA Core solid-tissue curated & audit tables (explicit, deterministic order)
+        (
+            "S25a",
+            "Table_S25a_hlca_age_per_decade_all_celltypes.csv",
+            "runs/v1_solid_tissue/age_per_decade_all_celltypes.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): age per decade all celltypes",
+        ),
+        (
+            "S25b",
+            "Table_S25b_hlca_airway_vs_nose_celltypes.csv",
+            "runs/v1_solid_tissue/airway_vs_nose_celltypes.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): airway vs nose celltypes",
+        ),
+        (
+            "S25c",
+            "Table_S25c_hlca_ambient_compartment_means.csv",
+            "runs/v1_solid_tissue/ambient_compartment_means.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): ambient compartment means",
+        ),
+        (
+            "S25d",
+            "Table_S25d_hlca_anatomical_proximal_to_distal_celltypes.csv",
+            "runs/v1_solid_tissue/anatomical_proximal_to_distal_celltypes.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): "
+            "anatomical proximal to distal celltypes",
+        ),
+        (
+            "S25e",
+            "Table_S25e_hlca_anatomical_telescoping_qc.csv",
+            "runs/v1_solid_tissue/anatomical_telescoping_qc.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): anatomical telescoping qc",
+        ),
+        (
+            "S25f",
+            "Table_S25f_hlca_audit_knn_anatomical_edges.csv",
+            "runs/v1_solid_tissue/audit_knn_anatomical_edges.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): audit knn anatomical edges",
+        ),
+        (
+            "S25g",
+            "Table_S25g_hlca_audit_knn_anatomical_nodes.csv",
+            "runs/v1_solid_tissue/audit_knn_anatomical_nodes.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): audit knn anatomical nodes",
+        ),
+        (
+            "S25h",
+            "Table_S25h_hlca_audit_knn_anatomical_recommended_frontier.csv",
+            "runs/v1_solid_tissue/audit_knn_anatomical_recommended_frontier.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): "
+            "audit knn anatomical recommended frontier",
+        ),
+        (
+            "S25i",
+            "Table_S25i_hlca_audit_knn_anatomical_tiers.csv",
+            "runs/v1_solid_tissue/audit_knn_anatomical_tiers.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): audit knn anatomical tiers",
+        ),
+        (
+            "S25j",
+            "Table_S25j_hlca_audit_knn_smoking_edges.csv",
+            "runs/v1_solid_tissue/audit_knn_smoking_edges.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): audit knn smoking edges",
+        ),
+        (
+            "S25k",
+            "Table_S25k_hlca_audit_knn_smoking_nodes.csv",
+            "runs/v1_solid_tissue/audit_knn_smoking_nodes.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): audit knn smoking nodes",
+        ),
+        (
+            "S25l",
+            "Table_S25l_hlca_audit_knn_smoking_recommended_frontier.csv",
+            "runs/v1_solid_tissue/audit_knn_smoking_recommended_frontier.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): "
+            "audit knn smoking recommended frontier",
+        ),
+        (
+            "S25m",
+            "Table_S25m_hlca_audit_knn_smoking_tiers.csv",
+            "runs/v1_solid_tissue/audit_knn_smoking_tiers.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): audit knn smoking tiers",
+        ),
+        (
+            "S25n",
+            "Table_S25n_hlca_curated_contrasts.csv",
+            "runs/v1_solid_tissue/curated_contrasts.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): curated contrasts",
+        ),
+        (
+            "S25o",
+            "Table_S25o_hlca_curated_telescoping.csv",
+            "runs/v1_solid_tissue/curated_telescoping.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): curated telescoping",
+        ),
+        (
+            "S25p",
+            "Table_S25p_hlca_curated_variance_parenchyma_tiers.csv",
+            "runs/v1_solid_tissue/curated_variance_parenchyma_tiers.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): "
+            "curated variance parenchyma tiers",
+        ),
+        (
+            "S25q",
+            "Table_S25q_hlca_curated_variance_study_tiers.csv",
+            "runs/v1_solid_tissue/curated_variance_study_tiers.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): curated variance study tiers",
+        ),
+        (
+            "S25r",
+            "Table_S25r_hlca_curated_variance_tiers.csv",
+            "runs/v1_solid_tissue/curated_variance_tiers.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): curated variance tiers",
+        ),
+        (
+            "S25s",
+            "Table_S25s_hlca_dissociation_protocol_qc.csv",
+            "runs/v1_solid_tissue/dissociation_protocol_qc.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): dissociation protocol qc",
+        ),
+        (
+            "S25t",
+            "Table_S25t_hlca_parenchyma_vs_airway_celltypes.csv",
+            "runs/v1_solid_tissue/parenchyma_vs_airway_celltypes.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): "
+            "parenchyma vs airway celltypes",
+        ),
+        (
+            "S25u",
+            "Table_S25u_hlca_programme_checks.csv",
+            "runs/v1_solid_tissue/programme_checks.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): programme checks",
+        ),
+        (
+            "S25v",
+            "Table_S25v_hlca_programme_top_genes.csv",
+            "runs/v1_solid_tissue/programme_top_genes.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): programme top genes",
+        ),
+        (
+            "S25w",
+            "Table_S25w_hlca_smoking_ever_telescoping_qc.csv",
+            "runs/v1_solid_tissue/smoking_ever_telescoping_qc.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): smoking ever telescoping qc",
+        ),
+        (
+            "S25x",
+            "Table_S25x_hlca_smoking_ever_vs_never_all_celltypes.csv",
+            "runs/v1_solid_tissue/smoking_ever_vs_never_all_celltypes.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): "
+            "smoking ever vs never all celltypes",
+        ),
+        (
+            "S25y",
+            "Table_S25y_hlca_smoking_ever_vs_never_parenchyma_celltypes.csv",
+            "runs/v1_solid_tissue/smoking_ever_vs_never_parenchyma_celltypes.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): "
+            "smoking ever vs never parenchyma celltypes",
+        ),
+        # S26a-S26c: HLCA Core unsupervised 6-program validation tables
+        (
+            "S26a",
+            "Table_S26a_hlca_unsupervised_contrasts.csv",
+            "runs/v1_solid_tissue/unsupervised_contrasts.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): unsupervised contrasts",
+        ),
+        (
+            "S26b",
+            "Table_S26b_hlca_unsupervised_telescoping.csv",
+            "runs/v1_solid_tissue/unsupervised_telescoping.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): unsupervised telescoping",
+        ),
+        (
+            "S26c",
+            "Table_S26c_hlca_unsupervised_variance_tiers.csv",
+            "runs/v1_solid_tissue/unsupervised_variance_tiers.csv",
+            "HLCA Core solid-tissue validation (584k cells, 5 tiers): unsupervised variance tiers",
+        ),
     ]
+    missing_multi = [spath for _, _, spath, _ in multi_specs if not _resolve_src(spath).exists()]
+    if missing_multi:
+        raise FileNotFoundError(
+            f"Missing {len(missing_multi)} declared supplementary source file(s): "
+            f"{missing_multi[:5]}"
+        )
     for tid, dname, spath, desc in multi_specs:
         entries.extend(_copy_csv(tid, dname, spath, desc, out_dir))
 
-    # S25: HLCA Core solid-tissue validation (auto-discovered when runs/v1_solid_tissue/ exists)
-    hlca_dir = Path("runs/v1_solid_tissue")
-    if hlca_dir.exists():
-        hlca_csvs = sorted(p for p in hlca_dir.glob("*.csv") if not p.name.startswith("_"))
-        for idx, p in enumerate(hlca_csvs):
-            suffix = chr(ord("a") + idx) if idx < 26 else str(idx + 1)
-            label = p.stem.replace("_", " ")
-            entries.extend(
-                _copy_csv(
-                    f"S25{suffix}",
-                    f"Table_S25{suffix}_hlca_{p.name}",
-                    str(p),
-                    f"HLCA Core solid-tissue validation (584k cells, 5 tiers): {label}",
-                    out_dir,
-                )
-            )
-
     # Write MANIFEST.md
     lines = [
-        "# Supplementary Tables Manifest (`braidlet` v1.0.0)",
+        f"# Supplementary Tables Manifest (`braidlet` v{bl.__version__})",
         "",
         f"Total bundled tables: **{len(entries)}**",
         "",

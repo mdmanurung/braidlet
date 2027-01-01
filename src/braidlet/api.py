@@ -17,6 +17,7 @@ from ._audit import (
     annotation_audit,
 )
 from ._bridge import BridgeResult, run_bridge
+from ._hdprovi import _json_safe, adapt_hdprovi_drvi, resolve_mudata_view
 from ._model import (
     ActivityTreeFit,
     TLNTreeFit,
@@ -63,16 +64,17 @@ def _genes_df_from_programmes(prog) -> pd.DataFrame | None:
 
 
 class Braidlet:
-    """Unified cell-level Tree-Structured Bilinear Hierarchical Mixed Model (v1.0).
+    """Unified cell-level Tree-Structured Bilinear Hierarchical Mixed Model.
 
     Constructed via :func:`braidlet.fit`, :meth:`Braidlet.from_h5ad`,
-    :meth:`Braidlet.from_scores`, or restored offline via :meth:`Braidlet.load`.
+    :meth:`Braidlet.from_hdprovi_drvi`, :meth:`Braidlet.from_scores`, or restored
+    offline via :meth:`Braidlet.load`.
 
     Holds immutable cell-level sufficient statistics (extract-and-detach: never pins
-    an ``AnnData`` or ``backed='r'`` HDF5 handle in RAM) and exposes one consistent
-    interface for multi-tier variance partitioning, zero-leakage contrasts, bottom-up
-    branch telescoping, donor coordinates, chunked annotation audits, and DE/DA/Milo
-    bridging.
+    an ``AnnData``, ``MuData``, or ``backed='r'`` HDF5 handle in RAM) and exposes one
+    consistent interface for multi-tier variance partitioning, zero-leakage contrasts,
+    bottom-up branch decomposition, donor coordinates, chunked annotation audits, and
+    DE/DA/Milo/HDProVI bridging.
     """
 
     def __init__(
@@ -153,6 +155,15 @@ class Braidlet:
         batch_key: str | None = None,
         gene_sets: Mapping[str, Sequence[str]] | Path | str | None = None,
         programmes=None,
+        drvi: Mapping[str, object] | None = None,
+        drvi_score_source: str = "auto",
+        drvi_transform: str = "log1p",
+        drvi_tiers: Sequence[str] | str | None = ("reproducible",),
+        drvi_programs: Sequence[str] | None = None,
+        drvi_hide_vanished: bool = True,
+        drvi_top_n_genes: int = 50,
+        drvi_min_gene_score: float = 0.0,
+        drvi_z_obsm_key: str = "X_hdprovi_z",
         scores_obsm: str | None = None,
         scores_obs: str | Sequence[str] | None = None,
         genes: Sequence[str] | None = None,
@@ -160,6 +171,7 @@ class Braidlet:
         layer: str | None = None,
         use_raw: bool = False,
         normalized: bool = False,
+        modality: str = "rna",
         gene_symbol_col: str | None = None,
         size_factors: str = "scran",
         meta_cols: Sequence[str] | str = "auto",
@@ -176,19 +188,112 @@ class Braidlet:
         audit_exposure: str | None = None,
         audit_ref: str | None = None,
     ) -> Braidlet:
-        """Fit a ``Braidlet`` model directly from an ``AnnData`` or ``.h5ad`` path.
+        """Fit a ``Braidlet`` model directly from an ``AnnData``, ``MuData``, or ``.h5ad`` path.
 
         Streams cells once (supporting ``backed='r'`` HDF5) into immutable sufficient
         statistics and immediately detaches the input object.
+
+        Parameters
+        ----------
+        adata_or_path
+            In-memory ``AnnData``, duck-typed ``MuData`` (resolved via ``modality``),
+            or path to a ``.h5ad`` file opened in ``backed='r'`` mode.
+        donor_key
+            Column in ``obs`` identifying biological donors.
+        identity_key
+            Single cell-type column or ordered coarse-to-fine sequence of columns
+            defining the cell-type hierarchy.
+        drvi
+            Optional dict returned by ``hdprovi.consensus_drvi_programs()`` or
+            ``HDProVI.get_split_effects()``; delegates to :meth:`Braidlet.from_hdprovi_drvi`.
+            For full DRVI QC threshold controls, call :meth:`Braidlet.from_hdprovi_drvi`
+            directly.
+        drvi_score_source
+            ``"auto"`` (defaults to ``"raw_counts"`` for formal count-space inference),
+            ``"raw_counts"``, ``"usage"`` (consensus only), or ``"z"`` (single-seed only).
+        drvi_transform
+            Transform applied when ``drvi_score_source="usage"`` (``"log1p"`` or ``"none"``).
+        drvi_tiers
+            Consensus DRVI reproducibility tiers to keep (default ``("reproducible",)``).
+        drvi_programs
+            Explicit list of DRVI program or split names to keep.
+        drvi_hide_vanished
+            Drop vanished/collapsed single-seed DRVI splits (default ``True``).
+        drvi_top_n_genes
+            Number of top positive genes extracted per DRVI program (default ``50``).
+        drvi_min_gene_score
+            Minimum gene-score cutoff for DRVI gene extraction (default ``0.0``).
+        drvi_z_obsm_key
+            ``obsm`` key holding single-seed latent coordinates when
+            ``drvi_score_source="z"`` (default ``"X_hdprovi_z"``).
+        modality
+            Modality key extracted when ``adata_or_path`` is a duck-typed ``MuData``
+            (default ``"rna"``).
+
+        Returns
+        -------
+        Braidlet
+            Detached fitted model container.
         """
         import anndata as ad
+
+        if drvi is not None:
+            conflict = [
+                nm
+                for nm, val in (
+                    ("gene_sets", gene_sets),
+                    ("programmes", programmes),
+                    ("scores_obsm", scores_obsm),
+                    ("scores_obs", scores_obs),
+                    ("genes", genes),
+                )
+                if val is not None
+            ]
+            if conflict:
+                raise ValueError(
+                    f"Pass drvi=... alone without conflicting feature sources {conflict}."
+                )
+            return cls.from_hdprovi_drvi(
+                adata_or_path,
+                drvi,
+                donor_key=donor_key,
+                identity_key=identity_key,
+                score_source=drvi_score_source,
+                transform=drvi_transform,
+                tiers=drvi_tiers,
+                programs=drvi_programs,
+                hide_vanished=drvi_hide_vanished,
+                top_n_genes=drvi_top_n_genes,
+                min_gene_score=drvi_min_gene_score,
+                z_obsm_key=drvi_z_obsm_key,
+                feature_names=feature_names,
+                modality=modality,
+                identity_tree=identity_tree,
+                sample_key=sample_key,
+                batch_key=batch_key,
+                layer=layer,
+                use_raw=use_raw,
+                normalized=normalized,
+                gene_symbol_col=gene_symbol_col,
+                size_factors=size_factors,
+                meta_cols=meta_cols,
+                on_collision=on_collision,
+                missing_tokens=missing_tokens,
+                chunk_size=chunk_size,
+                audit_probs_obsm=audit_probs_obsm,
+                audit_conf_obs=audit_conf_obs,
+                audit_tier_probs_obsm=audit_tier_probs_obsm,
+                audit_connectivities_obsp=audit_connectivities_obsp,
+                audit_exposure=audit_exposure,
+                audit_ref=audit_ref,
+            )
 
         opened_path = None
         if isinstance(adata_or_path, (str, Path)):
             opened_path = Path(adata_or_path)
             adata = ad.read_h5ad(opened_path, backed="r")
         else:
-            adata = adata_or_path
+            adata = resolve_mudata_view(adata_or_path, modality=modality)
 
         try:
             gs_map: Mapping[str, Sequence[str]] | None = None
@@ -288,6 +393,7 @@ class Braidlet:
                 "layer": layer,
                 "use_raw": use_raw,
                 "normalized": normalized,
+                "modality": modality,
                 "gene_symbol_col": gene_symbol_col,
                 "size_factors": size_factors,
                 "meta_cols": mc_use,
@@ -303,6 +409,8 @@ class Braidlet:
                     raise ValueError(
                         f"feature_names has {len(fn_arr)} entries, expected {stats.n_features}"
                     )
+                if len(set(fn_arr.tolist())) != len(fn_arr):
+                    raise ValueError("feature_names must contain unique names.")
                 stats = dataclasses.replace(stats, feature_names=fn_arr)
 
             model = cls(
@@ -318,10 +426,254 @@ class Braidlet:
                     "source_path": str(opened_path) if opened_path is not None else None,
                     "on_collision": on_collision,
                     "size_factors": size_factors,
+                    "modality": modality,
                 },
             )
 
             # Optional in-pass chunked annotation audit before detaching AnnData!
+            if any(
+                x is not None
+                for x in (
+                    audit_probs_obsm,
+                    audit_conf_obs,
+                    audit_tier_probs_obsm,
+                    audit_connectivities_obsp,
+                )
+            ):
+                model.annotation_audit(
+                    adata,
+                    probs_obsm=audit_probs_obsm,
+                    conf_obs=audit_conf_obs,
+                    tier_probs_obsm=audit_tier_probs_obsm,
+                    connectivities_obsp=audit_connectivities_obsp,
+                    exposure=audit_exposure,
+                    ref=audit_ref,
+                    batch_key=batch_key,
+                )
+            return model
+        finally:
+            if opened_path is not None and getattr(adata, "file", None) is not None:
+                adata.file.close()
+
+    @classmethod
+    def from_hdprovi_drvi(
+        cls,
+        adata_or_path,
+        drvi_output: Mapping[str, object],
+        donor_key: str,
+        identity_key: str | Sequence[str],
+        *,
+        score_source: str = "auto",
+        transform: str = "log1p",
+        tiers: Sequence[str] | str | None = ("reproducible",),
+        programs: Sequence[str] | None = None,
+        hide_vanished: bool = True,
+        top_n_genes: int = 50,
+        min_gene_score: float = 0.0,
+        z_obsm_key: str = "X_hdprovi_z",
+        batch_eta2_flag: float = 0.25,
+        library_corr_flag: float = 0.50,
+        max_sample_share_flag: float = 0.80,
+        feature_names: Sequence[str] | None = None,
+        modality: str = "rna",
+        identity_tree: Mapping[str, str] | None = None,
+        sample_key: str | None = None,
+        batch_key: str | None = None,
+        layer: str | None = None,
+        use_raw: bool = False,
+        normalized: bool = False,
+        gene_symbol_col: str | None = None,
+        size_factors: str = "scran",
+        meta_cols: Sequence[str] | str = "auto",
+        on_collision: str = "error",
+        missing_tokens: Sequence[str] | None = None,
+        chunk_size: int = 8_192,
+        audit_probs_obsm: str | None = None,
+        audit_conf_obs: Mapping[str, str] | None = None,
+        audit_tier_probs_obsm: Mapping[str, str] | None = None,
+        audit_connectivities_obsp: str | None = None,
+        audit_exposure: str | None = None,
+        audit_ref: str | None = None,
+    ) -> Braidlet:
+        """Fit a ``Braidlet`` model from HDProVI DRVI split-additive RNA decoder outputs.
+
+        Accepts either multi-seed ``hdprovi.consensus_drvi_programs()`` dicts or
+        single-seed ``HDProVI.get_split_effects()`` dicts alongside an ``AnnData``,
+        ``backed='r'`` ``.h5ad`` path, or duck-typed ``MuData`` object with zero
+        dependency on ``hdprovi``, ``torch``, or ``mudata``.
+
+        Parameters
+        ----------
+        adata_or_path
+            In-memory ``AnnData``, duck-typed ``MuData`` (resolved via ``modality``),
+            or path to a ``.h5ad`` file opened in ``backed='r'`` mode.
+        drvi_output
+            Dict returned by ``hdprovi.consensus_drvi_programs()`` or
+            ``HDProVI.get_split_effects()``.
+        donor_key
+            Column in ``obs`` identifying biological donors.
+        identity_key
+            Single cell-type column or ordered coarse-to-fine sequence of columns.
+        score_source
+            ``"auto"`` (defaults to ``"raw_counts"`` for shrinkage-free formal
+            donor-level inference), ``"raw_counts"``, ``"usage"`` (consensus knockout
+            usages, opt-in with posterior caveat warning), or ``"z"`` (single-seed raw
+            latent coordinates, opt-in with inactive-offset warning).
+        transform
+            Optional transform for ``score_source="usage"``: ``"log1p"`` or ``"none"``.
+        tiers
+            Consensus DRVI reproducibility tiers to keep (default ``("reproducible",)``);
+            pass ``None`` to keep all tiers.
+        programs
+            Explicit list of DRVI program or split names to keep (overrides ``tiers``).
+        hide_vanished
+            Exclude vanished/collapsed single-seed DRVI splits and vanished directional
+            poles (default ``True``).
+        top_n_genes
+            Maximum positive genes extracted per program (default ``50``).
+        min_gene_score
+            Minimum non-negative gene score required for inclusion (default ``0.0``).
+        z_obsm_key
+            ``obsm`` key storing single-seed latent coordinates when
+            ``score_source="z"`` (default ``"X_hdprovi_z"``).
+        batch_eta2_flag, library_corr_flag, max_sample_share_flag
+            Thresholds used to flag technical-confounded consensus DRVI programs in
+            ``model.programme_checks["technical_flag"]`` (defaults ``0.25``, ``0.50``,
+            ``0.80``).
+        feature_names
+            Optional unique replacement names matching the selected program count.
+        modality
+            Modality key extracted when ``adata_or_path`` is a duck-typed ``MuData``
+            (default ``"rna"``).
+
+        Returns
+        -------
+        Braidlet
+            Detached fitted model container with ``model.metadata["hdprovi_drvi"]``
+            and ``model.programme_checks`` populated.
+        """
+        import anndata as ad
+
+        opened_path = None
+        if isinstance(adata_or_path, (str, Path)):
+            opened_path = Path(adata_or_path)
+            adata = ad.read_h5ad(opened_path, backed="r")
+        else:
+            adata = resolve_mudata_view(adata_or_path, modality=modality)
+
+        try:
+            spec = adapt_hdprovi_drvi(
+                drvi_output,
+                adata=adata,
+                score_source=score_source,
+                transform=transform,
+                tiers=tiers,
+                programs=programs,
+                hide_vanished=hide_vanished,
+                top_n_genes=top_n_genes,
+                min_gene_score=min_gene_score,
+                z_obsm_key=z_obsm_key,
+                modality=modality,
+                batch_eta2_flag=batch_eta2_flag,
+                library_corr_flag=library_corr_flag,
+                max_sample_share_flag=max_sample_share_flag,
+            )
+
+            mc_use: Sequence[str] | str = meta_cols
+            if isinstance(meta_cols, (list, tuple)) and batch_key is not None:
+                if batch_key not in meta_cols:
+                    mc_use = (*meta_cols, batch_key)
+
+            if spec.score_source == "raw_counts":
+                if spec.weighted_programmes is None:
+                    raise RuntimeError(
+                        "Internal error: score_source='raw_counts' produced no weighted_programmes."
+                    )
+                stream_kw: dict = {
+                    "identity_tree": identity_tree,
+                    "sample_key": sample_key,
+                    "programmes": spec.weighted_programmes,
+                    "layer": layer,
+                    "use_raw": use_raw,
+                    "normalized": normalized,
+                    "modality": modality,
+                    "gene_symbol_col": gene_symbol_col,
+                    "size_factors": size_factors,
+                    "meta_cols": mc_use,
+                    "on_collision": on_collision,
+                    "chunk_size": chunk_size,
+                }
+                if missing_tokens is not None:
+                    stream_kw["missing_tokens"] = missing_tokens
+                stats = stream_from_anndata(adata, donor_key, identity_key, **stream_kw)
+            else:
+                if spec.scores is None:
+                    raise RuntimeError(
+                        f"Internal error: score_source={spec.score_source!r} produced no scores."
+                    )
+                sc_kw: dict = {
+                    "identity_tree": identity_tree,
+                    "sample_key": sample_key,
+                    "feature_names": spec.feature_names,
+                    "meta_cols": mc_use,
+                    "on_collision": on_collision,
+                    "chunk_size": chunk_size,
+                }
+                if missing_tokens is not None:
+                    sc_kw["missing_tokens"] = missing_tokens
+                stats = stream_from_scores(
+                    spec.scores.to_numpy(dtype=np.float64),
+                    adata.obs,
+                    donor_key=donor_key,
+                    identity_key=identity_key,
+                    **sc_kw,
+                )
+
+            genes_df = spec.genes_df
+            checks_df = spec.programme_checks
+            weighted_prog = spec.weighted_programmes
+            if feature_names is not None:
+                fn_arr = np.asarray([str(x) for x in feature_names], dtype=str)
+                if len(fn_arr) != stats.n_features:
+                    raise ValueError(
+                        f"feature_names has {len(fn_arr)} entries, expected {stats.n_features}"
+                    )
+                if len(set(fn_arr.tolist())) != len(fn_arr):
+                    raise ValueError("feature_names must contain unique names.")
+                rename_map = dict(zip(stats.feature_names.tolist(), fn_arr.tolist(), strict=True))
+                stats = dataclasses.replace(stats, feature_names=fn_arr)
+                if weighted_prog is not None:
+                    weighted_prog = dataclasses.replace(
+                        weighted_prog, feature_names=tuple(fn_arr.tolist())
+                    )
+                if genes_df is not None and not genes_df.empty:
+                    genes_df = genes_df.copy()
+                    genes_df["feature"] = (
+                        genes_df["feature"].astype(str).map(lambda x: rename_map.get(x, x))
+                    )
+                if checks_df is not None and not checks_df.empty and "programme" in checks_df:
+                    checks_df = checks_df.copy()
+                    checks_df["programme"] = (
+                        checks_df["programme"].astype(str).map(lambda x: rename_map.get(x, x))
+                    )
+
+            model = cls(
+                stats,
+                donor_key=donor_key,
+                sample_key=sample_key,
+                identity_key=identity_key,
+                batch_key=batch_key,
+                genes=genes_df,
+                programmes=weighted_prog,
+                programme_checks=checks_df,
+                metadata={
+                    "source_path": str(opened_path) if opened_path is not None else None,
+                    "on_collision": on_collision,
+                    "size_factors": size_factors if spec.score_source == "raw_counts" else "none",
+                    "modality": modality,
+                    "hdprovi_drvi": spec.diagnostics,
+                },
+            )
             if any(
                 x is not None
                 for x in (
@@ -655,6 +1007,7 @@ class Braidlet:
         chunk_size: int = AUDIT_CHUNK_SIZE,
     ) -> AnnotationAuditResult:
         """Detach-aware chunked 4-mode threshold-free annotation audit."""
+        adata = resolve_mudata_view(adata, modality=str(self.metadata.get("modality", "rna")))
         obs = adata.obs
         # Map cell rows cleanly to leaf codes of self.tree.
         id_cols = (
@@ -802,7 +1155,9 @@ class Braidlet:
             "batch_key": self.batch_key,
             "metadata": self.metadata,
         }
-        (out / "braidlet_meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        (out / "braidlet_meta.json").write_text(
+            json.dumps(_json_safe(meta), indent=2) + "\n", encoding="utf-8"
+        )
         if self.genes is not None:
             self.genes.to_csv(out / "genes.csv", index=False)
         if self.programme_checks is not None:
@@ -849,8 +1204,24 @@ def fit(
     identity_key: str | Sequence[str],
     **kwargs,
 ) -> Braidlet:
-    """Fit a unified v1.0 ``Braidlet`` model directly from an ``AnnData`` or ``.h5ad`` path.
+    """Fit a ``Braidlet`` model directly from an ``AnnData``, ``MuData``, or ``.h5ad`` path.
 
-    See :meth:`Braidlet.from_h5ad` for full parameter documentation.
+    Parameters
+    ----------
+    adata_or_path
+        In-memory ``AnnData``, duck-typed ``MuData``, or path to a ``.h5ad`` file.
+    donor_key
+        Column in ``obs`` identifying biological donors.
+    identity_key
+        Single cell-type column or ordered coarse-to-fine sequence of columns.
+    **kwargs
+        Forwarded to :meth:`Braidlet.from_h5ad` (including ``drvi=...``,
+        ``drvi_score_source=...``, ``modality=...``, ``gene_sets=...``, and
+        ``programmes=...``).
+
+    Returns
+    -------
+    Braidlet
+        Detached fitted model container.
     """
     return Braidlet.from_h5ad(adata_or_path, donor_key, identity_key, **kwargs)

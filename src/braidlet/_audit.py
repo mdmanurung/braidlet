@@ -129,6 +129,16 @@ def _batch_omnibus_test(
     if len(uniq_d) < len(idx_ok):
         cnt_d = np.bincount(inv_d)
         y_u = np.bincount(inv_d, weights=y_ok) / np.maximum(cnt_d, 1)
+        # Check if any donor spans multiple batches before collapsing to donor level.
+        multi_batch = sum(1 for u in range(len(uniq_d)) if len(np.unique(b_ok[inv_d == u])) > 1)
+        if multi_batch > 0:
+            warnings.warn(
+                f"Batch omnibus test collapsed {multi_batch} longitudinal donor(s) spanning "
+                "multiple batches to their first observed batch; interpret batch_drift_flag "
+                "cautiously for within-donor batch transitions.",
+                UserWarning,
+                stacklevel=3,
+            )
         # First batch & base_x average per donor
         first_idx = np.array([int(np.flatnonzero(inv_d == u)[0]) for u in range(len(uniq_d))])
         b_u = b_ok[first_idx]
@@ -170,9 +180,14 @@ def _batch_omnibus_test(
     f_stat = max(((rss0 - rss1) / df_num) / max(rss1 / df_den, 1e-15), 0.0)
     p_val = float(sps.f.sf(f_stat, df_num, df_den))
     r2_inc = float(max(rss0 - rss1, 0.0) / max(tss, 1e-15))
-    # Range across fitted batch effects (ref = 0, others = last dum.shape[1] coefs)
-    b_eff = np.concatenate([[0.0], coef1[-dum.shape[1] :]])
-    b_range = float(np.ptp(b_eff))
+    # Range across fitted batch effects (reference-invariant even under partial nesting).
+    if r1 == r0 + dum.shape[1]:
+        b_eff = np.concatenate([[0.0], coef1[-dum.shape[1] :]])
+        b_range = float(np.ptp(b_eff))
+    else:
+        inc_pred = (x_full @ coef1) - (x0_u @ coef0)
+        b_means = [float(np.mean(inc_pred[b_u == bv])) for bv in uniq_b]
+        b_range = float(np.ptp(b_means))
     return b_range, r2_inc, p_val
 
 
@@ -259,41 +274,61 @@ def annotation_audit(
             full_idx = np.flatnonzero(keep_s)
             keep_s = np.zeros(s_n, dtype=bool)
             keep_s[full_idx[km2]] = True
-            s_use = sample_ids[keep_s]
             cov_all = list(cov_cols)
             if batch_key is not None and batch_key in obs.columns:
                 cov_all.append(batch_key)
-            cov_df = None
             if cov_all:
-                cdf = obs[cov_all].iloc[first_cell_s[keep_s]].copy()
-                cdf.index = s_use
-                # Drop any sample with NaN covariate
-                ok_c = ~cdf.isna().any(axis=1).to_numpy()
-                if ok_c.all():
-                    cov_df = cdf
-            x_sub, _ = _design(e_vec, cov_df, s_use)
-            x_exp = np.full((s_n, x_sub.shape[1]), np.nan, dtype=np.float64)
-            x_exp[keep_s] = x_sub
-            # Base design without batch for nested batch F-test:
-            cov_nobatch = None
-            if cov_cols:
-                cnb = obs[cov_cols].iloc[first_cell_s[keep_s]].copy()
-                cnb.index = s_use
-                if not cnb.isna().any().any():
-                    cov_nobatch = cnb
-            x_nb_sub, _ = _design(e_vec, cov_nobatch, s_use)
-            x_base_for_batch = np.full((s_n, x_nb_sub.shape[1]), np.nan, dtype=np.float64)
-            x_base_for_batch[keep_s] = x_nb_sub
-            exp_meta_diag = {
-                "exposure_type": "continuous" if is_cont else "binary",
-                "ref": ref_l,
-                "alt": alt_l,
-            }
+                cdf_check = obs[cov_all].iloc[first_cell_s[keep_s]]
+                ok_c = ~cdf_check.isna().any(axis=1).to_numpy()
+                if not ok_c.all():
+                    n_drop_c = int((~ok_c).sum())
+                    warnings.warn(
+                        f"annotation_audit dropped {n_drop_c} sample(s) with missing values in "
+                        f"covariates/batch {cov_all} instead of discarding covariates.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                    keep_idx = np.flatnonzero(keep_s)
+                    keep_s = np.zeros(s_n, dtype=bool)
+                    keep_s[keep_idx[ok_c]] = True
+                    e_vec = e_vec[ok_c]
+            if int(keep_s.sum()) >= 4:
+                s_use = sample_ids[keep_s]
+                cov_df = None
+                if cov_all:
+                    cov_df = obs[cov_all].iloc[first_cell_s[keep_s]].copy()
+                    cov_df.index = s_use
+                x_sub, _ = _design(e_vec, cov_df, s_use)
+                x_exp = np.full((s_n, x_sub.shape[1]), np.nan, dtype=np.float64)
+                x_exp[keep_s] = x_sub
+                # Base design without batch for nested batch F-test:
+                cov_nobatch = None
+                if cov_cols:
+                    cov_nobatch = obs[cov_cols].iloc[first_cell_s[keep_s]].copy()
+                    cov_nobatch.index = s_use
+                x_nb_sub, _ = _design(e_vec, cov_nobatch, s_use)
+                x_base_for_batch = np.full((s_n, x_nb_sub.shape[1]), np.nan, dtype=np.float64)
+                x_base_for_batch[keep_s] = x_nb_sub
+                exp_meta_diag = {
+                    "exposure_type": "continuous" if is_cont else "binary",
+                    "ref": ref_l,
+                    "alt": alt_l,
+                }
 
     batch_s = None
     if batch_key is not None and batch_key in obs.columns:
         b_raw = obs[batch_key].iloc[first_cell_s]
-        if not b_raw.isna().any():
+        b_na = b_raw.isna().to_numpy()
+        if b_na[keep_s].any():
+            n_drop_b = int(b_na[keep_s].sum())
+            warnings.warn(
+                f"annotation_audit excluded {n_drop_b} sample(s) with missing batch_key="
+                f"{batch_key!r} from batch drift tests.",
+                UserWarning,
+                stacklevel=2,
+            )
+            keep_s &= ~b_na
+        if int(keep_s.sum()) >= 5:
             batch_s = b_raw.astype(str).to_numpy()
             if (
                 exposure_key is not None
@@ -692,9 +727,7 @@ def annotation_audit(
 
         exp_shift, exp_p = _donor_clustered_test(conf_s, ok_v, x_exp, donor_by_s)
         marg_shift, marg_p = _donor_clustered_test(marg_s, ok_v, x_exp, donor_by_s)
-        b_rng, b_r2, b_p = _batch_omnibus_test(
-            conf_s, ok_v, batch_s, x_base_for_batch, donor_by_s
-        )
+        b_rng, b_r2, b_p = _batch_omnibus_test(conf_s, ok_v, batch_s, x_base_for_batch, donor_by_s)
         node_rows.append(
             {
                 "node": str(tree.node_names[v]),

@@ -142,6 +142,7 @@ nitpick_ignore_regex = [
     (r"py:.*", r"collections\.abc\..*"),
     (r"py:.*", r"Braidlet"),
     (r"py:.*", r"DonorProgrammes"),
+    (r"py:.*", r"DRVIProgramSpec"),
     (r"py:.*", r"BridgeResult"),
     (r"py:.*", r"AnnotationAuditResult"),
     (r"py:.*", r"TreeContrastResult"),

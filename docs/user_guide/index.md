@@ -52,16 +52,16 @@ lineage decomposition, annotation audits, and external tool bridges.
 :::{tab-item} Braidlet
 
 Primary model container returned by {func}`~braidlet.fit`, {meth}`~braidlet.Braidlet.from_h5ad`,
-{meth}`~braidlet.Braidlet.from_scores`, or {meth}`~braidlet.Braidlet.load`. It stores only
-immutable leaf-level sufficient statistics and ontology metadata—never retaining `AnnData`
-objects or open HDF5 handles in memory—and exposes `.variance()`, `.contrast()`,
-`.telescoping()`, `.celltypes()`, `.donors()`, `.annotation_audit()`, `.bridge()`,
-`.summary()`, and `.save()`.
+{meth}`~braidlet.Braidlet.from_hdprovi_drvi`, {meth}`~braidlet.Braidlet.from_scores`, or
+{meth}`~braidlet.Braidlet.load`. It stores only immutable leaf-level sufficient statistics and
+ontology metadata—never retaining `AnnData`, `MuData`, or open HDF5 handles in memory—and
+exposes `.variance()`, `.contrast()`, `.telescoping()`, `.celltypes()`, `.donors()`,
+`.annotation_audit()`, `.bridge()`, `.summary()`, and `.save()`.
 :::
 
 :::{tab-item} DonorProgrammes
 
-Upstream varimax-rotated donor gene programmes learned prior to hierarchical modeling, preventing
+Upstream varimax-rotated donor gene programs learned prior to hierarchical modeling, preventing
 $GL(R)$ rotational non-identifiability and contrast leakage. Saved via `.save("programmes.npz")`
 and projected onto external cohorts with `.score(...)`.
 :::

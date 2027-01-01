@@ -9,5 +9,6 @@ build/
 *.h5ad
 *.tmp
 runs/
+data/
 docs/_build/
 docs/api/reference/

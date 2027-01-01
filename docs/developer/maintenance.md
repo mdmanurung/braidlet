@@ -23,7 +23,7 @@ Before tagging a new version of `braidlet`:
    ```
 
 5. **Tag and push** to `main`. GitHub Actions runs `.github/workflows/tests.yml` across
-   Python 3.10–3.14 (including a core job without `matplotlib`) and
+   Python 3.10–3.13 (including a core job without `matplotlib`) and
    `.github/workflows/docs.yml` to build and deploy the documentation site.
 
 ## Reproducing v1.0.0 validation and historical v0.9.0 benchmarks

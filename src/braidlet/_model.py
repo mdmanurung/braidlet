@@ -331,7 +331,10 @@ def fit_tln_node(
             n_iter=0,
             col_scale=col_scale,
             h_obs=np.eye(p_dim * d, dtype=np.float64),
-            donor_scores=np.zeros((s_n, p_dim * d), dtype=np.float64),
+            donor_scores=np.zeros(
+                (len(donor_groups) if donor_codes is not None else s_n, p_dim * d),
+                dtype=np.float64,
+            ),
         )
 
     # Initialise from smoothed empirical ILR coordinates or warm_start.
@@ -1153,6 +1156,9 @@ class TreeBPResult:
     delta_var: np.ndarray  # (S, L) leaf increment variance
     f_node: np.ndarray  # (S, M) per-node shrinkage factor
     logdet: np.ndarray  # (S,) exact log |I_L + P_s Sigma_tree|
+    logdet_v: np.ndarray  # (S,) exact log |V_s + Sigma_tree| (cancellation-free)
+    p_resid: np.ndarray  # (S, L) exact P_s (r_s - mu_hat_s) = (V_s + Sigma_tree)^{-1} r_s
+    diff_res: np.ndarray  # (S, L) exact r_s - mu_hat_s = F_lf * (r_s - m_par)
 
 
 @dataclass
@@ -1168,6 +1174,9 @@ class TreeBPGroupedResult:
     delta_var: np.ndarray  # (L, m, m)
     f_node: np.ndarray  # (M, m, m)
     logdet: float
+    logdet_v: float
+    p_resid: np.ndarray  # (m, L) exact P_g (r_g - mu_hat_g)
+    diff_res: np.ndarray  # (m, L) exact r_g - mu_hat_g
 
 
 def tree_bp_solve(
@@ -1177,10 +1186,17 @@ def tree_bp_solve(
     omega_sq: np.ndarray,
     tau_sq: np.ndarray,
 ) -> TreeBPResult:
-    """Exact ``O(S * M)`` Gaussian Belief Propagation on a tree with missing leaves ``p == 0``."""
+    """Exact ``O(S * M)`` variance-form Gaussian Belief Propagation on a tree.
+
+    Parameterizes leaves in noise-variance form ``v = 1 / prec_obs`` (``v = inf`` where
+    ``prec_obs == 0``) so exact-zero leaves with ``prec_obs = 1e12..1e16`` never suffer
+    catastrophic cancellation in ``P (r - mu_hat)``, ``r - mu_hat``, or ``log |V + Sigma|``.
+    """
     s_n, l_n = r_obs.shape
     m_n = tree.n_nodes
-    r_safe = np.where(prec_obs > 0.0, r_obs, 0.0)
+    obs = prec_obs > 0.0
+    v_obs = np.where(obs, 1.0 / np.where(obs, prec_obs, 1.0), 0.0)
+    r_safe = np.where(obs, r_obs, 0.0)
 
     alpha = np.zeros((s_n, m_n), dtype=np.float64)
     h_msg = np.zeros((s_n, m_n), dtype=np.float64)
@@ -1188,13 +1204,19 @@ def tree_bp_solve(
     h_in = np.zeros((s_n, m_n), dtype=np.float64)
     f_node = np.ones((s_n, m_n), dtype=np.float64)
     logdet = np.zeros(s_n, dtype=np.float64)
+    logdet_v = np.zeros(s_n, dtype=np.float64)
 
-    denom_lf = 1.0 + prec_obs * tau_sq[None, :]
-    f_lf = 1.0 / denom_lf
+    tau_row = tau_sq[None, :]
+    v_plus_tau = np.where(obs, v_obs + tau_row, 1.0)
+    alpha_lf = np.where(obs, 1.0 / v_plus_tau, 0.0)
+    f_lf = np.where(obs, v_obs * alpha_lf, 1.0)
+    one_minus_f_lf = np.where(obs, tau_row * alpha_lf, 0.0)
     f_node[:, :l_n] = f_lf
-    alpha[:, :l_n] = prec_obs * f_lf
-    h_msg[:, :l_n] = alpha[:, :l_n] * r_safe
-    logdet += np.log(denom_lf).sum(axis=1)
+    alpha[:, :l_n] = alpha_lf
+    h_msg[:, :l_n] = alpha_lf * r_safe
+    log_v_plus_tau = np.where(obs, np.log(v_plus_tau), 0.0)
+    logdet_v += log_v_plus_tau.sum(axis=1)
+    logdet += np.where(obs, log_v_plus_tau - np.log(np.where(obs, v_obs, 1.0)), 0.0).sum(axis=1)
 
     for a in range(l_n, m_n):
         ch = tree.children[a]
@@ -1211,7 +1233,9 @@ def tree_bp_solve(
             f_node[:, a] = f_a
             alpha[:, a] = a_sum * f_a
             h_msg[:, a] = h_sum * f_a
-            logdet += np.log(denom_a)
+            ld_a = np.log(denom_a)
+            logdet += ld_a
+            logdet_v += ld_a
 
     s_mean = np.zeros((s_n, m_n), dtype=np.float64)
     s_var = np.zeros((s_n, m_n), dtype=np.float64)
@@ -1222,21 +1246,24 @@ def tree_bp_solve(
         par = int(tree.parent[a])
         om = float(omega_sq[a])
         f_a = f_node[:, a]
+        one_minus_f_a = (om * a_in[:, a]) * f_a
         m_p = s_mean[:, par]
         v_p = s_var[:, par]
         s_mean[:, a] = f_a * m_p + om * f_a * h_in[:, a]
         s_var[:, a] = om * f_a + (f_a * f_a) * v_p
         eta_hat[:, a] = s_mean[:, a] - m_p
-        eta_var[:, a] = om * f_a + ((1.0 - f_a) ** 2) * v_p
+        eta_var[:, a] = om * f_a + (one_minus_f_a**2) * v_p
 
     par_lf = tree.parent[:l_n]
     m_par = s_mean[:, par_lf]
     v_par = s_var[:, par_lf]
-    mu_hat = f_lf * m_par + (tau_sq[None, :] * f_lf) * (prec_obs * r_safe)
+    mu_hat = f_lf * m_par + one_minus_f_lf * r_safe
     s_mean[:, :l_n] = mu_hat
-    s_var[:, :l_n] = tau_sq[None, :] * f_lf + (f_lf * f_lf) * v_par
+    s_var[:, :l_n] = tau_row * f_lf + (f_lf * f_lf) * v_par
     delta_hat = mu_hat - m_par
-    delta_var = tau_sq[None, :] * f_lf + ((1.0 - f_lf) ** 2) * v_par
+    delta_var = tau_row * f_lf + (one_minus_f_lf**2) * v_par
+    p_resid = alpha_lf * (r_safe - m_par)
+    diff_res = f_lf * (r_obs - m_par)
 
     return TreeBPResult(
         mu_hat=mu_hat,
@@ -1248,6 +1275,9 @@ def tree_bp_solve(
         delta_var=delta_var,
         f_node=f_node,
         logdet=logdet,
+        logdet_v=logdet_v,
+        p_resid=p_resid,
+        diff_res=diff_res,
     )
 
 
@@ -1286,7 +1316,8 @@ def tree_bp_solve_grouped(
     """
     m, l_n = r_obs_g.shape
     m_n = tree.n_nodes
-    r_safe = np.where(prec_obs_g > 0.0, r_obs_g, 0.0)
+    obs_g = prec_obs_g > 0.0
+    r_safe = np.where(obs_g, r_obs_g, 0.0)
     eye_m = np.eye(m, dtype=np.float64)
     r_corr = (1.0 - rho) * eye_m + rho * np.ones((m, m), dtype=np.float64)
 
@@ -1295,23 +1326,41 @@ def tree_bp_solve_grouped(
     a_in = np.zeros((m_n, m, m), dtype=np.float64)
     h_in = np.zeros((m_n, m), dtype=np.float64)
     f_node = np.broadcast_to(eye_m, (m_n, m, m)).copy()
+    imf_lf = np.zeros((l_n, m, m), dtype=np.float64)
+    fq_lf = np.zeros((l_n, m, m), dtype=np.float64)
     logdet = 0.0
+    logdet_v = 0.0
 
-    # Upward pass: leaves 0..L-1
+    # Upward pass: leaves 0..L-1 in variance form M_O = diag(v_O) + T_{OO} (SPD even at v_O -> 0).
     for c in range(l_n):
         p_c = prec_obs_g[:, c]
-        pr_c = p_c * r_safe[:, c]
-        a_in[c] = np.diag(p_c)
-        h_in[c] = pr_c
         t_c = float(tau_sq[c]) * r_corr
-        mat = eye_m + t_c * p_c[None, :]
-        sign, ld = np.linalg.slogdet(mat)
-        logdet += float(ld) if sign > 0 else 0.0
-        f_c = np.linalg.solve(mat, eye_m)
+        obs_idx = np.flatnonzero(p_c > 0.0)
+        if len(obs_idx) == 0:
+            fq_lf[c] = t_c
+            continue
+        v_o = 1.0 / p_c[obs_idx]
+        t_oo = t_c[np.ix_(obs_idx, obs_idx)]
+        m_o = t_oo.copy()
+        m_o[np.arange(len(obs_idx)), np.arange(len(obs_idx))] += v_o
+        sign, ld_v = np.linalg.slogdet(m_o)
+        if sign > 0:
+            logdet_v += float(ld_v)
+            logdet += float(ld_v) - float(np.sum(np.log(v_o)))
+        m_o_inv = np.linalg.solve(m_o, np.eye(len(obs_idx), dtype=np.float64))
+        m_o_inv = 0.5 * (m_o_inv + m_o_inv.T)
+        a_c = np.zeros((m, m), dtype=np.float64)
+        a_c[np.ix_(obs_idx, obs_idx)] = m_o_inv
+        alpha[c] = a_c
+        t_alpha = t_c[:, obs_idx] @ m_o_inv  # (m, |O|)
+        imf_c = np.zeros((m, m), dtype=np.float64)
+        imf_c[:, obs_idx] = t_alpha
+        imf_lf[c] = imf_c
+        f_c = eye_m - imf_c
         f_node[c] = f_c
-        a_c = p_c[:, None] * f_c
-        alpha[c] = 0.5 * (a_c + a_c.T)
-        h_msg[c] = f_c.T @ pr_c
+        fq_c = t_c - t_alpha @ t_c[obs_idx, :]
+        fq_lf[c] = 0.5 * (fq_c + fq_c.T)
+        h_msg[c] = a_c @ r_safe[:, c]
 
     # Upward pass: internal nodes L..M-1
     for a in range(l_n, m_n):
@@ -1328,7 +1377,9 @@ def tree_bp_solve_grouped(
                 q_a = om * r_corr
                 mat = eye_m + q_a @ a_sum
                 sign, ld = np.linalg.slogdet(mat)
-                logdet += float(ld) if sign > 0 else 0.0
+                if sign > 0:
+                    logdet += float(ld)
+                    logdet_v += float(ld)
                 f_a = np.linalg.solve(mat, eye_m)
                 f_node[a] = f_a
                 a_out = a_sum @ f_a
@@ -1361,19 +1412,23 @@ def tree_bp_solve_grouped(
 
     delta_hat = np.zeros((l_n, m), dtype=np.float64)
     delta_var = np.zeros((l_n, m, m), dtype=np.float64)
+    p_resid = np.zeros((m, l_n), dtype=np.float64)
+    diff_res = np.zeros((m, l_n), dtype=np.float64)
     for c in range(l_n):
         par = int(tree.parent[c])
         f_c = f_node[c]
+        imf_c = imf_lf[c]
+        fq_c = fq_lf[c]
         m_p = s_mean[par]
         v_p = s_var[par]
-        fq_c = f_c @ (float(tau_sq[c]) * r_corr)
-        s_mean[c] = f_c @ m_p + fq_c @ h_in[c]
+        s_mean[c] = m_p + imf_c @ (r_safe[:, c] - m_p)
         v_c = fq_c + f_c @ v_p @ f_c.T
         s_var[c] = 0.5 * (v_c + v_c.T)
         delta_hat[c] = s_mean[c] - m_p
-        imf = eye_m - f_c
-        vd = fq_c + imf @ v_p @ imf.T
+        vd = fq_c + imf_c @ v_p @ imf_c.T
         delta_var[c] = 0.5 * (vd + vd.T)
+        p_resid[:, c] = alpha[c] @ (r_safe[:, c] - m_p)
+        diff_res[:, c] = f_c @ (r_obs_g[:, c] - m_p)
 
     return TreeBPGroupedResult(
         mu_hat=s_mean[:l_n].T.copy(),
@@ -1385,6 +1440,9 @@ def tree_bp_solve_grouped(
         delta_var=delta_var,
         f_node=f_node,
         logdet=logdet,
+        logdet_v=logdet_v,
+        p_resid=p_resid,
+        diff_res=diff_res,
     )
 
 
@@ -1512,12 +1570,39 @@ def _subtract_small_batch_fixed(
         ok = p_c > 0.0
         if int(ok.sum()) <= p_b + 1:
             continue
-        xw = x_b[ok] * p_c[ok, None]
+        p_norm = p_c[ok] / max(float(np.mean(p_c[ok])), 1e-300)
+        xw = x_b[ok] * p_norm[:, None]
         lhs = xw.T @ x_b[ok] + pen
         rhs = xw.T @ y_obs[ok, c]
-        coef = np.linalg.solve(lhs, rhs)
+        try:
+            coef = np.linalg.solve(lhs, rhs)
+        except np.linalg.LinAlgError:
+            coef, _, _, _ = np.linalg.lstsq(lhs, rhs, rcond=None)
         y_adj[ok, c] = y_obs[ok, c] - dum[ok] @ coef[1:]
     return y_adj
+
+
+def _leaf_chung_barrier(
+    y_safe: np.ndarray,
+    prec_obs: np.ndarray,
+    tau_sq: np.ndarray,
+) -> np.ndarray:
+    """Scale-aware per-leaf Chung barrier ``tau0_sq`` avoiding inactive-leaf inflation."""
+    l_n = y_safe.shape[1]
+    obs_mask = prec_obs > 0.0
+    const_leaf = np.zeros(l_n, dtype=bool)
+    for c in range(l_n):
+        oc = obs_mask[:, c]
+        if int(oc.sum()) >= 2:
+            v_emp = float(np.var(y_safe[oc, c], ddof=1))
+            v_noise = float(np.mean(1.0 / prec_obs[oc, c]))
+            if v_emp <= 1e-12 and v_noise <= 1e-10:
+                const_leaf[c] = True
+    active_tau = tau_sq[~const_leaf]
+    base_tau0 = (
+        float(np.maximum(0.1 * np.median(active_tau), 1e-4)) if len(active_tau) > 0 else 1e-4
+    )
+    return np.where(const_leaf, 1e-8, base_tau0).astype(np.float64)
 
 
 def _init_activity_params(
@@ -1554,7 +1639,10 @@ def _init_activity_params(
         if oc.sum() >= 2:
             v_emp = float(np.var(resid0[oc, c], ddof=1))
             v_noise = float(np.mean(1.0 / prec_obs[oc, c]))
-            tau_sq[c] = max(v_emp - v_noise, 0.05 * max(v_emp, 1e-4), 1e-4)
+            if v_emp <= 1e-12 and v_noise <= 1e-10:
+                tau_sq[c] = 1e-8
+            else:
+                tau_sq[c] = max(v_emp - v_noise, 0.05 * max(v_emp, 1e-4), 1e-4)
         else:
             tau_sq[c] = 0.05
     omega_sq = np.zeros(m_n, dtype=np.float64)
@@ -1599,9 +1687,8 @@ def _fit_activity_em(
         tree, y_obs, prec_obs, pi_bar, valid_branch, use_global=use_global, warm_params=warm_params
     )
 
-    tau0_sq = np.maximum(0.1 * np.median(tau_sq), 1e-4)
+    tau0_sq = _leaf_chung_barrier(y_safe, prec_obs, tau_sq)
     n_obs_s = obs_mask.sum(axis=1).astype(np.float64)
-    log_p_sum_s = np.where(obs_mask, np.log(np.maximum(prec_obs, 1e-300)), 0.0).sum(axis=1)
 
     prev_ll = -np.inf
     n_iter = 0
@@ -1613,39 +1700,31 @@ def _fit_activity_em(
         if use_global:
             gam_mat = np.broadcast_to(gamma[None, :], (s_n, l_n))
             bp_g = tree_bp_solve(tree, gam_mat, prec_obs, omega_sq, tau_sq)
-            diff_g = gam_mat - bp_g.mu_hat
-            p_diff_g = prec_obs * diff_g
-            xi_var = 1.0 / (1.0 + np.einsum("sl,sl->s", gam_mat, p_diff_g))
-            xi_hat = xi_var * np.einsum("sl,sl->s", gam_mat, prec_obs * (r_obs - bp_r.mu_hat))
+            diff_g = bp_g.diff_res
+            g_a_g = np.maximum(np.einsum("sl,sl->s", gam_mat, bp_g.p_resid), 0.0)
+            xi_var = 1.0 / (1.0 + g_a_g)
+            g_a_r = np.einsum("sl,sl->s", gam_mat, bp_r.p_resid)
+            xi_hat = xi_var * g_a_r
 
-            mu_res_hat = bp_r.mu_hat + diff_g * xi_hat[:, None]
             eta_hat = bp_r.eta_hat - bp_g.eta_hat * xi_hat[:, None]
             eta_var = bp_r.eta_var + xi_var[:, None] * (bp_g.eta_hat**2)
             delta_hat = bp_r.delta_hat - bp_g.delta_hat * xi_hat[:, None]
             delta_var = bp_r.delta_var + xi_var[:, None] * (bp_g.delta_hat**2)
-            quad_s = np.einsum("sl,sl->s", r_obs, prec_obs * (r_obs - mu_res_hat))
+            quad_r = np.einsum("sl,sl->s", r_obs, bp_r.p_resid)
+            quad_s = np.maximum(quad_r - xi_hat * g_a_r, 0.0)
             ll = float(
                 -0.5
-                * np.sum(
-                    n_obs_s * np.log(2.0 * np.pi)
-                    - log_p_sum_s
-                    + bp_r.logdet
-                    - np.log(xi_var)
-                    + quad_s
-                )
+                * np.sum(n_obs_s * np.log(2.0 * np.pi) + bp_r.logdet_v - np.log(xi_var) + quad_s)
             )
         else:
             xi_hat = np.zeros(s_n, dtype=np.float64)
             xi_var = np.ones(s_n, dtype=np.float64)
-            mu_res_hat = bp_r.mu_hat
             eta_hat = bp_r.eta_hat
             eta_var = bp_r.eta_var
             delta_hat = bp_r.delta_hat
             delta_var = bp_r.delta_var
-            quad_s = np.einsum("sl,sl->s", r_obs, prec_obs * (r_obs - mu_res_hat))
-            ll = float(
-                -0.5 * np.sum(n_obs_s * np.log(2.0 * np.pi) - log_p_sum_s + bp_r.logdet + quad_s)
-            )
+            quad_s = np.maximum(np.einsum("sl,sl->s", r_obs, bp_r.p_resid), 0.0)
+            ll = float(-0.5 * np.sum(n_obs_s * np.log(2.0 * np.pi) + bp_r.logdet_v + quad_s))
 
         pen_ll = ll - chung_eta * float(np.sum(np.log(tau_sq) + tau0_sq / tau_sq))
         if it > 2 and abs(pen_ll - prev_ll) < tol * (1.0 + abs(prev_ll)):
@@ -1697,27 +1776,24 @@ def _fit_activity_em(
     if use_global:
         gam_mat = np.broadcast_to(gamma[None, :], (s_n, l_n))
         bp_g = tree_bp_solve(tree, gam_mat, prec_obs, omega_sq, tau_sq)
-        diff_g = gam_mat - bp_g.mu_hat
-        xi_var = 1.0 / (1.0 + np.einsum("sl,sl->s", gam_mat, prec_obs * diff_g))
-        xi_hat = xi_var * np.einsum("sl,sl->s", gam_mat, prec_obs * (r_obs - bp_r.mu_hat))
+        diff_g = bp_g.diff_res
+        g_a_g = np.maximum(np.einsum("sl,sl->s", gam_mat, bp_g.p_resid), 0.0)
+        xi_var = 1.0 / (1.0 + g_a_g)
+        g_a_r = np.einsum("sl,sl->s", gam_mat, bp_r.p_resid)
+        xi_hat = xi_var * g_a_r
         mu_res_hat = bp_r.mu_hat + diff_g * xi_hat[:, None]
         v_mu = v_tree + xi_var[:, None, None] * np.einsum("si,sj->sij", diff_g, diff_g)
-        quad_s = np.einsum("sl,sl->s", r_obs, prec_obs * (r_obs - mu_res_hat))
+        quad_s = np.maximum(np.einsum("sl,sl->s", r_obs, bp_r.p_resid) - xi_hat * g_a_r, 0.0)
         ll = float(
-            -0.5
-            * np.sum(
-                n_obs_s * np.log(2.0 * np.pi) - log_p_sum_s + bp_r.logdet - np.log(xi_var) + quad_s
-            )
+            -0.5 * np.sum(n_obs_s * np.log(2.0 * np.pi) + bp_r.logdet_v - np.log(xi_var) + quad_s)
         )
     else:
         xi_hat = np.zeros(s_n, dtype=np.float64)
         xi_var = np.ones(s_n, dtype=np.float64)
         mu_res_hat = bp_r.mu_hat
         v_mu = v_tree
-        quad_s = np.einsum("sl,sl->s", r_obs, prec_obs * (r_obs - mu_res_hat))
-        ll = float(
-            -0.5 * np.sum(n_obs_s * np.log(2.0 * np.pi) - log_p_sum_s + bp_r.logdet + quad_s)
-        )
+        quad_s = np.maximum(np.einsum("sl,sl->s", r_obs, bp_r.p_resid), 0.0)
+        ll = float(-0.5 * np.sum(n_obs_s * np.log(2.0 * np.pi) + bp_r.logdet_v + quad_s))
 
     mu_hat = mu0[None, :] + mu_res_hat
     v_mu = 0.5 * (v_mu + np.swapaxes(v_mu, -1, -2))
@@ -1774,9 +1850,8 @@ def _fit_activity_em_grouped(
         tree, y_obs, prec_obs, pi_bar, valid_branch, use_global=use_global, warm_params=warm_params
     )
     rho = 0.25 if warm_rho is None else float(np.clip(warm_rho, 0.0, 0.92))
-    tau0_sq = np.maximum(0.1 * np.median(tau_sq), 1e-4)
+    tau0_sq = _leaf_chung_barrier(y_safe, prec_obs, tau_sq)
     n_obs_s = obs_mask.sum(axis=1).astype(np.float64)
-    log_p_sum_s = np.where(obs_mask, np.log(np.maximum(prec_obs, 1e-300)), 0.0).sum(axis=1)
     multi_groups = [grp for grp in groups if len(grp) >= 2]
 
     def _ecme_optimize_rho(
@@ -1804,27 +1879,26 @@ def _fit_activity_em_grouped(
                 if use_global:
                     eye_m = np.eye(m, dtype=np.float64)
                     r_corr = (1.0 - r_val) * eye_m + r_val * np.ones((m, m), dtype=np.float64)
-                    d_u = np.zeros((m, m, l_n), dtype=np.float64)
+                    p_res_u = np.zeros((m, m, l_n), dtype=np.float64)
                     for k in range(m):
                         u_k = np.zeros((m, l_n), dtype=np.float64)
                         u_k[k, :] = gam_cur
                         bp_uk = tree_bp_solve_grouped(tree, u_k, p_g, om_cur, tau_cur, r_val)
-                        d_u[k] = u_k - bp_uk.mu_hat
-                    c_mat = np.einsum("c,kc,jkc->kj", gam_cur, p_g, d_u)
+                        p_res_u[k] = bp_uk.p_resid
+                    c_mat = np.einsum("c,jkc->kj", gam_cur, p_res_u)
                     c_mat = 0.5 * (c_mat + c_mat.T)
                     mat_xi = eye_m + c_mat @ r_corr
                     sign_x, ld_x = np.linalg.slogdet(mat_xi)
                     if sign_x <= 0:
                         return 1e30
                     v_xi = r_corr @ np.linalg.solve(mat_xi, eye_m)
-                    rhs_xi = np.einsum("c,kc,kc->k", gam_cur, p_g, r_g - bp.mu_hat)
+                    rhs_xi = np.einsum("c,kc->k", gam_cur, bp.p_resid)
                     xi_g = v_xi @ rhs_xi
-                    mu_res = bp.mu_hat + np.einsum("k,krc->rc", xi_g, d_u)
-                    quad = float(np.sum(r_g * p_g * (r_g - mu_res)))
-                    tot += 0.5 * (bp.logdet + float(ld_x) + quad)
+                    quad = max(float(np.sum(r_g * bp.p_resid)) - float(xi_g @ rhs_xi), 0.0)
+                    tot += 0.5 * (bp.logdet_v + float(ld_x) + quad)
                 else:
-                    quad = float(np.sum(r_g * p_g * (r_g - bp.mu_hat)))
-                    tot += 0.5 * (bp.logdet + quad)
+                    quad = max(float(np.sum(r_g * bp.p_resid)), 0.0)
+                    tot += 0.5 * (bp.logdet_v + quad)
             return tot
 
         q0 = _neg_marg_ll(0.0)
@@ -1873,56 +1947,47 @@ def _fit_activity_em_grouped(
 
             bp_r = tree_bp_solve_grouped(tree, r_g, p_g, omega_sq, tau_sq, rho)
             if use_global:
-                # Solve m basis columns U_k = e_k * gamma^T via matrix Tree-BP.
-                d_u = np.zeros((m, m, l_n), dtype=np.float64)  # (k, r, c)
+                # Solve m basis columns U_k = e_k * gamma^T via variance-form matrix Tree-BP.
+                p_res_u = np.zeros((m, m, l_n), dtype=np.float64)  # (k, r, c)
                 eta_u = np.zeros((m, m_n, m), dtype=np.float64)  # (k, node, r)
                 del_u = np.zeros((m, l_n, m), dtype=np.float64)  # (k, leaf, r)
                 for k in range(m):
                     u_k = np.zeros((m, l_n), dtype=np.float64)
                     u_k[k, :] = gamma
                     bp_uk = tree_bp_solve_grouped(tree, u_k, p_g, omega_sq, tau_sq, rho)
-                    d_u[k] = u_k - bp_uk.mu_hat
+                    p_res_u[k] = bp_uk.p_resid
                     eta_u[k] = bp_uk.eta_hat
                     del_u[k] = bp_uk.delta_hat
-                # C_g[k, j] = sum_c gamma_c * p_g[k, c] * d_u[j, k, c]
-                c_mat = np.einsum("c,kc,jkc->kj", gamma, p_g, d_u)
+                # C_g[k, j] = sum_c gamma_c * (P_g (U_j - mu_{U_j}))[k, c]
+                c_mat = np.einsum("c,jkc->kj", gamma, p_res_u)
                 c_mat = 0.5 * (c_mat + c_mat.T)
                 mat_xi = eye_m + c_mat @ r_corr
                 sign_x, ld_x = np.linalg.slogdet(mat_xi)
                 ld_xi = float(ld_x) if sign_x > 0 else 0.0
                 v_xi = r_corr @ np.linalg.solve(mat_xi, eye_m)
                 v_xi = 0.5 * (v_xi + v_xi.T)
-                rhs_xi = np.einsum("c,kc,kc->k", gamma, p_g, r_g - bp_r.mu_hat)
+                rhs_xi = np.einsum("c,kc->k", gamma, bp_r.p_resid)
                 xi_g = v_xi @ rhs_xi
 
-                mu_res_g = bp_r.mu_hat + np.einsum("k,krc->rc", xi_g, d_u)
                 eta_hat_g = bp_r.eta_hat - np.einsum("k,kar->ar", xi_g, eta_u)
                 eta_var_g = bp_r.eta_var + np.einsum("kar,kj,jas->ars", eta_u, v_xi, eta_u)
                 del_hat_g = bp_r.delta_hat - np.einsum("k,kcr->cr", xi_g, del_u)
                 del_var_g = bp_r.delta_var + np.einsum("kcr,kj,jcs->crs", del_u, v_xi, del_u)
-                quad_g = float(np.sum(r_g * p_g * (r_g - mu_res_g)))
+                quad_g = max(float(np.sum(r_g * bp_r.p_resid)) - float(xi_g @ rhs_xi), 0.0)
                 ll += -0.5 * (
-                    float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi)
-                    - float(log_p_sum_s[grp].sum())
-                    + bp_r.logdet
-                    + ld_xi
-                    + quad_g
+                    float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi) + bp_r.logdet_v + ld_xi + quad_g
                 )
             else:
                 xi_g = np.zeros(m, dtype=np.float64)
                 v_xi = r_corr
-                mu_res_g = bp_r.mu_hat
                 eta_hat_g = bp_r.eta_hat
                 eta_var_g = bp_r.eta_var
                 del_hat_g = bp_r.delta_hat
                 del_var_g = bp_r.delta_var
                 del_u = None
-                quad_g = float(np.sum(r_g * p_g * (r_g - mu_res_g)))
+                quad_g = max(float(np.sum(r_g * bp_r.p_resid)), 0.0)
                 ll += -0.5 * (
-                    float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi)
-                    - float(log_p_sum_s[grp].sum())
-                    + bp_r.logdet
-                    + quad_g
+                    float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi) + bp_r.logdet_v + quad_g
                 )
 
             # Accumulate M-step sufficient statistics.
@@ -2032,41 +2097,34 @@ def _fit_activity_em_grouped(
 
         if use_global:
             d_u = np.zeros((m, m, l_n), dtype=np.float64)
+            p_res_u = np.zeros((m, m, l_n), dtype=np.float64)
             for k in range(m):
                 u_k = np.zeros((m, l_n), dtype=np.float64)
                 u_k[k, :] = gamma
                 bp_uk = tree_bp_solve_grouped(tree, u_k, p_g, omega_sq, tau_sq, rho)
-                d_u[k] = u_k - bp_uk.mu_hat
-            c_mat = np.einsum("c,kc,jkc->kj", gamma, p_g, d_u)
+                d_u[k] = bp_uk.diff_res
+                p_res_u[k] = bp_uk.p_resid
+            c_mat = np.einsum("c,jkc->kj", gamma, p_res_u)
             c_mat = 0.5 * (c_mat + c_mat.T)
             mat_xi = eye_m + c_mat @ r_corr
             sign_x, ld_x = np.linalg.slogdet(mat_xi)
             ld_xi = float(ld_x) if sign_x > 0 else 0.0
             v_xi = r_corr @ np.linalg.solve(mat_xi, eye_m)
             v_xi = 0.5 * (v_xi + v_xi.T)
-            rhs_xi = np.einsum("c,kc,kc->k", gamma, p_g, r_g - bp_r.mu_hat)
+            rhs_xi = np.einsum("c,kc->k", gamma, bp_r.p_resid)
             xi_g = v_xi @ rhs_xi
             mu_res_g = bp_r.mu_hat + np.einsum("k,krc->rc", xi_g, d_u)
             v_block = v_block + np.einsum("krc,kj,jsd->rscd", d_u, v_xi, d_u)
             xi_hat[grp] = xi_g
             xi_var[grp] = np.maximum(np.diag(v_xi), 0.0)
-            quad_g = float(np.sum(r_g * p_g * (r_g - mu_res_g)))
+            quad_g = max(float(np.sum(r_g * bp_r.p_resid)) - float(xi_g @ rhs_xi), 0.0)
             ll += -0.5 * (
-                float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi)
-                - float(log_p_sum_s[grp].sum())
-                + bp_r.logdet
-                + ld_xi
-                + quad_g
+                float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi) + bp_r.logdet_v + ld_xi + quad_g
             )
         else:
             mu_res_g = bp_r.mu_hat
-            quad_g = float(np.sum(r_g * p_g * (r_g - mu_res_g)))
-            ll += -0.5 * (
-                float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi)
-                - float(log_p_sum_s[grp].sum())
-                + bp_r.logdet
-                + quad_g
-            )
+            quad_g = max(float(np.sum(r_g * bp_r.p_resid)), 0.0)
+            ll += -0.5 * (float(n_obs_s[grp].sum()) * np.log(2.0 * np.pi) + bp_r.logdet_v + quad_g)
 
         if group_kind == "batch" and rho > 1e-6 and sig_tot is not None:
             # Exact Law-of-Total-Variance BLUP subtraction (zero small-batch deflation!).
@@ -2505,7 +2563,7 @@ def fit_stratum_variance_batch(
 
     node_counts, node_sums, node_sse, node_inv = stats.roll_up()
     v_l1_all, _, _ = compute_level1_variance(
-        node_counts, node_sse, node_inv, normalized=stats.normalized, tree=tree
+        node_counts, node_sse, node_inv, normalized=stats.normalized, tree=tree, sums=node_sums
     )
     obs_means_all = stats.node_means(node_counts, node_sums)
 
@@ -2697,6 +2755,7 @@ def fit_stratum_variance_batch(
                     sub_inv,
                     normalized=stats.normalized,
                     tree=tree,
+                    sums=sub_sums[:, :, r_idx : r_idx + 1],
                 )
                 sub_means = np.full((int(keep.sum()), l_n), np.nan, dtype=np.float64)
                 pos_s = sub_counts[:, :l_n] > 0
@@ -3195,6 +3254,9 @@ def _build_louis_frontier_influences(
             beta0_full[2:] = nf0.beta[1:]
         betas_0[v] = beta0_full
         sigmas_0[v] = nf0.sigma
+        if nf1.n_iter == 0 and np.all(nf1.donor_scores == 0.0) and np.all(nf0.theta_hat == 0.0):
+            l0_map[v] = np.zeros((p_dim * d, u_n), dtype=np.float64)
+            continue
         beta0_s = beta0_full * col_scale_full[:, None]
         sig_eig0, sig_u0 = np.linalg.eigh(0.5 * (nf0.sigma + nf0.sigma.T))
         sig_eig0 = np.maximum(sig_eig0, TLN_SIGMA_FLOOR)
@@ -3218,9 +3280,14 @@ def _build_louis_frontier_influences(
             d=d,
         )
 
-    u_dp0 = np.zeros((n_f, u_n), dtype=np.float64)
-    u_q0_1 = np.zeros((n_f, u_n), dtype=np.float64)
-    u_dq_1 = np.zeros((n_f, u_n), dtype=np.float64)
+    def _renorm_q_and_u(q_f_raw: np.ndarray, u_raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Exact quotient-rule renormalization ``(I - q_tilde 1^T) / S`` when ``S != 1``."""
+        s_tot = float(q_f_raw.sum())
+        if s_tot <= 0.0 or abs(s_tot - 1.0) <= 1e-12:
+            return q_f_raw.copy(), u_raw
+        q_t = q_f_raw / s_tot
+        u_t = (u_raw - q_t[:, None] * u_raw.sum(axis=0, keepdims=True)) / s_tot
+        return q_t, u_t
 
     if exp_mode == "binary":
         x0 = x_des.copy()
@@ -3235,16 +3302,32 @@ def _build_louis_frontier_influences(
         )
         dq_leaf = q1_leaf - q0_leaf
 
-        _, g0_0 = _tln_marginal_gcomp_and_jac(
+        q0_0_leaf, g0_0 = _tln_marginal_gcomp_and_jac(
             tree, betas_0, sigmas_0, q_map, x0, w_s, frontier_leaf_masks
         )
-        _, g1_0 = _tln_marginal_gcomp_and_jac(
+        q1_0_leaf, g1_0 = _tln_marginal_gcomp_and_jac(
             tree, betas_0, sigmas_0, q_map, x1, w_s, frontier_leaf_masks
         )
+        u_q0_1_raw = np.zeros((n_f, u_n), dtype=np.float64)
+        u_q1_1_raw = np.zeros((n_f, u_n), dtype=np.float64)
+        u_q0_0_raw = np.zeros((n_f, u_n), dtype=np.float64)
+        u_q1_0_raw = np.zeros((n_f, u_n), dtype=np.float64)
         for v in tln_fit.node_fits:
-            u_dp0 += (g1_0[v] - g0_0[v]) @ l0_map[v]
-            u_q0_1 += g0_1[v] @ l1_map[v]
-            u_dq_1 += (g1_1[v] - g0_1[v]) @ l1_map[v]
+            u_q0_1_raw += g0_1[v] @ l1_map[v]
+            u_q1_1_raw += g1_1[v] @ l1_map[v]
+            u_q0_0_raw += g0_0[v] @ l0_map[v]
+            u_q1_0_raw += g1_0[v] @ l0_map[v]
+
+        q0_f_raw = frontier_leaf_masks @ q0_leaf
+        q1_f_raw = frontier_leaf_masks @ q1_leaf
+        excl_mass = max(0.0, 1.0 - float(q0_f_raw.sum()))
+        q0_f, u_q0_1 = _renorm_q_and_u(q0_f_raw, u_q0_1_raw)
+        q1_f, u_q1_1 = _renorm_q_and_u(q1_f_raw, u_q1_1_raw)
+        dq_f = q1_f - q0_f
+        u_dq_1 = u_q1_1 - u_q0_1
+        _, u_q0_0 = _renorm_q_and_u(frontier_leaf_masks @ q0_0_leaf, u_q0_0_raw)
+        _, u_q1_0 = _renorm_q_and_u(frontier_leaf_masks @ q1_0_leaf, u_q1_0_raw)
+        u_dp0 = u_q1_0 - u_q0_0
     else:
         # Scale-invariant finite-difference step eps ~ std(E) -> exact z -> 100z invariance!
         e_sd = max(float(np.std(e_vec)), 1e-12)
@@ -3268,18 +3351,37 @@ def _build_louis_frontier_influences(
         dq_leaf = (qp_leaf - qm_leaf) / (2.0 * eps)
         q1_leaf = q0_leaf + dq_leaf
 
-        _, gm_0 = _tln_marginal_gcomp_and_jac(
+        qm_0_leaf, gm_0 = _tln_marginal_gcomp_and_jac(
             tree, betas_0, sigmas_0, q_map, xm, w_s, frontier_leaf_masks
         )
-        _, gp_0 = _tln_marginal_gcomp_and_jac(
+        qp_0_leaf, gp_0 = _tln_marginal_gcomp_and_jac(
             tree, betas_0, sigmas_0, q_map, xp, w_s, frontier_leaf_masks
         )
+        u_q0_1_raw = np.zeros((n_f, u_n), dtype=np.float64)
+        u_qm_1_raw = np.zeros((n_f, u_n), dtype=np.float64)
+        u_qp_1_raw = np.zeros((n_f, u_n), dtype=np.float64)
+        u_qm_0_raw = np.zeros((n_f, u_n), dtype=np.float64)
+        u_qp_0_raw = np.zeros((n_f, u_n), dtype=np.float64)
         for v in tln_fit.node_fits:
-            u_dp0 += ((gp_0[v] - gm_0[v]) / (2.0 * eps)) @ l0_map[v]
-            u_q0_1 += g0_1[v] @ l1_map[v]
-            u_dq_1 += ((gp_1[v] - gm_1[v]) / (2.0 * eps)) @ l1_map[v]
+            u_q0_1_raw += g0_1[v] @ l1_map[v]
+            u_qm_1_raw += gm_1[v] @ l1_map[v]
+            u_qp_1_raw += gp_1[v] @ l1_map[v]
+            u_qm_0_raw += gm_0[v] @ l0_map[v]
+            u_qp_0_raw += gp_0[v] @ l0_map[v]
 
-    return q0_leaf, q1_leaf, dq_leaf, u_dp0, u_q0_1, u_dq_1
+        q0_f_raw = frontier_leaf_masks @ q0_leaf
+        excl_mass = max(0.0, 1.0 - float(q0_f_raw.sum()))
+        q0_f, u_q0_1 = _renorm_q_and_u(q0_f_raw, u_q0_1_raw)
+        qm_f, u_qm_1 = _renorm_q_and_u(frontier_leaf_masks @ qm_leaf, u_qm_1_raw)
+        qp_f, u_qp_1 = _renorm_q_and_u(frontier_leaf_masks @ qp_leaf, u_qp_1_raw)
+        dq_f = (qp_f - qm_f) / (2.0 * eps)
+        q1_f = q0_f + dq_f
+        u_dq_1 = (u_qp_1 - u_qm_1) / (2.0 * eps)
+        _, u_qm_0 = _renorm_q_and_u(frontier_leaf_masks @ qm_0_leaf, u_qm_0_raw)
+        _, u_qp_0 = _renorm_q_and_u(frontier_leaf_masks @ qp_0_leaf, u_qp_0_raw)
+        u_dp0 = (u_qp_0 - u_qm_0) / (2.0 * eps)
+
+    return q0_leaf, q1_leaf, dq_leaf, q0_f, q1_f, dq_f, excl_mass, u_dp0, u_q0_1, u_dq_1
 
 
 def fit_tree_contrast(
@@ -3338,7 +3440,7 @@ def fit_tree_contrast(
     tree = stats.tree
     node_counts, node_sums, node_sse, node_inv = stats.roll_up()
     v_l1_all, _, _ = compute_level1_variance(
-        node_counts, node_sse, node_inv, normalized=stats.normalized, tree=tree
+        node_counts, node_sse, node_inv, normalized=stats.normalized, tree=tree, sums=node_sums
     )
     obs_means_all = stats.node_means(node_counts, node_sums)
 
@@ -3408,7 +3510,18 @@ def fit_tree_contrast(
         compute_se=False,
     )
 
-    q0_leaf, q1_leaf, dq_leaf, u_dp0, u_q0_1, u_dq_1 = _build_louis_frontier_influences(
+    (
+        q0_leaf,
+        q1_leaf,
+        dq_leaf,
+        q0_f,
+        q1_f,
+        dq_f,
+        excl_mass,
+        u_dp0,
+        u_q0_1,
+        u_dq_1,
+    ) = _build_louis_frontier_influences(
         tree=tree,
         tln_fit=tln_fit,
         tln_null=tln_null,
@@ -3457,6 +3570,7 @@ def fit_tree_contrast(
             comp_u.sse[:, None, :],
             None if comp_u.sum_inv_lib is None else comp_u.sum_inv_lib[:, None],
             normalized=stats.normalized,
+            sums=comp_u.sums[:, None, :],
         )
         # Inherit parent variance if composite happens to have tot_df == 0.
         if float(np.maximum(comp_u.counts - 1, 0).sum()) <= 0.0:
@@ -3473,20 +3587,7 @@ def fit_tree_contrast(
             x_des, z_nuis, y_oth, v_oth[:, 0, :], pos_o, stats.donor_ids if is_long else None
         )
 
-    # Assemble frontier arrays (q0_f, q1_f, dq_f, m0_f, dm_f, m_ops).
-    q0_f = frontier_leaf_masks @ q0_leaf
-    q1_f = frontier_leaf_masks @ q1_leaf
-    dq_f = frontier_leaf_masks @ dq_leaf
-    q_sum_f = float(q0_f.sum())
-    excl_mass = max(0.0, 1.0 - q_sum_f)
-    if q_sum_f > 0.0 and abs(q_sum_f - 1.0) > 1e-12:
-        q0_f = q0_f / q_sum_f
-        q1_f = q1_f / max(float(q1_f.sum()), 1e-12)
-        dq_f = q1_f - q0_f if exp_mode == "binary" else dq_f / q_sum_f
-        u_dp0 = u_dp0 / q_sum_f
-        u_q0_1 = u_q0_1 / q_sum_f
-        u_dq_1 = u_dq_1 / q_sum_f
-
+    # Assemble frontier activity arrays (q0_f, q1_f, dq_f, u_* already quotient-rule renormalized).
     m0_f = np.zeros((n_f, r_n), dtype=np.float64)
     dm_f = np.zeros((n_f, r_n), dtype=np.float64)
     m_ops: list[dict[str, np.ndarray]] = []

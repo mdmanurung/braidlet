@@ -6,7 +6,7 @@ classifier probabilities or confidence-score filtering, both of which introduce 
 when annotation uncertainty shifts across disease states or batches. Instead,
 `m.annotation_audit(adata, ...)` quantifies annotation uncertainty non-destructively, while
 `m.bridge(...)` aligns `braidlet` outputs with external differential expression, differential
-abundance, and neighbourhood analysis tools.
+abundance, and neighborhood analysis tools.
 
 :::{figure} figures/audit_and_bridges_model.png
 :align: center
@@ -34,7 +34,7 @@ modes:
 3. **Per-tier probability marginals (`tier_probs_obsm`)**: Accepts multi-level posterior
    probabilities, such as `schist` outputs, and automatically evaluates cross-tier marginal
    coherence (issuing a warning when the $L_1$ discrepancy exceeds `0.05`).
-4. **Nearest-neighbour graph only (`connectivities_obsp`)**: Removes self-loops ($W_{ii} = 0$)
+4. **Nearest-neighbor graph only (`connectivities_obsp`)**: Removes self-loops ($W_{ii} = 0$)
    and streams one-step sparse matrix multiplication, $\tilde Q = D_W^{-1} W Z_{\text{hard}}$,
    to estimate local boundary mixing without calibrated probabilities
    (`calibrated_probs=False`).
@@ -53,10 +53,21 @@ and attaches non-destructive `telescoping_qc_status` flags (`clean`, `caution_bl
 result tables from widely used single-cell analysis packages:
 
 - **Differential expression**: `PyDESeq2` (`dict[cell_type, DataFrame]`, `MultiIndex`, or
-  DataFrame), `DESeq2`, `dreamlet`, `edgeR`, and `scanpy.get.rank_genes_groups_df`.
+  DataFrame), `DESeq2`, `dreamlet`, `edgeR`, `scanpy.get.rank_genes_groups_df`, and
+  `HDProVI.differential_expression` (`eb_lfc`, `eb_fdr`, `eb_pvalue`, auto-unwrapping
+  `{"rna": DataFrame, "protein": DataFrame}` dicts).
 - **Differential abundance**: `crumblr` (including tables with an unnamed string index),
-  `scCODA` (`Inclusion probability`), and `propeller`.
-- **Neighbourhood analyses**: `Milo` (`nhood_adata.obs` or `mdata["milo"].obs`), `miloDE`, and
+  `scCODA` (`Inclusion probability`), `propeller`, and `HDProVI.differential_abundance_test`
+  (`log2fc`, `pvalue`, `padj`).
+- **Neighborhood analyses**: `Milo` (`nhood_adata.obs` or `mdata["milo"].obs`), `miloDE`, and
   `LEMUR` (`find_de_neighborhoods`).
+- **HDProVI DRVI decoder programs**: {meth}`~braidlet.Braidlet.from_hdprovi_drvi` (or
+  {func}`~braidlet.fit` with `drvi=...`) and {func}`~braidlet.tl.adapt_hdprovi_drvi` ingest
+  multi-seed `consensus_drvi_programs()` and single-seed `get_split_effects()` outputs with zero
+  `hdprovi`/`torch`/`mudata` dependencies, defaulting to count-space projection onto raw UMI
+  counts (`score_source="raw_counts"`) for shrinkage-free formal donor-level inference and
+  supporting opt-in neural posterior knockout usages (`score_source="usage"`, with an explicit
+  caveat warning). Use {func}`~braidlet.tl.adapt_hdprovi_split_tests` to align
+  `HDProVI.test_split_effects()` tables alongside `braidlet` contrasts.
 
-Cross-method concordance can be plotted directly with `bl.pl.bridge(br)`.
+Cross-method concordance can be plotted directly with {func}`~braidlet.pl.bridge`.

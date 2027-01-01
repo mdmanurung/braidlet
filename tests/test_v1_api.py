@@ -17,9 +17,11 @@ def test_six_exports_and_lazy_imports():
     assert bl.__all__ == ["Braidlet", "DonorProgrammes", "fit", "pl", "simulate", "tl"]
     code = (
         "import sys, braidlet; "
-        "assert not ({'numpy', 'matplotlib', 'anndata'} & set(sys.modules)); "
+        "forbidden = {'numpy', 'scipy', 'pandas', 'matplotlib', 'anndata', "
+        "'torch', 'hdprovi', 'mudata'}; "
+        "assert not (forbidden & set(sys.modules)), forbidden & set(sys.modules); "
         "import braidlet.cli; "
-        "assert not ({'numpy', 'matplotlib', 'anndata'} & set(sys.modules))"
+        "assert not (forbidden & set(sys.modules)), forbidden & set(sys.modules)"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr

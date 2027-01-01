@@ -129,5 +129,5 @@ connectivity (`connectivities_obsp`) in `16k`-row chunks:
      - Boundary overlap or continuum spillover between sibling subtypes may confound fine-subtype compositional shifts versus cell-intrinsic expression shifts for the flagged parent lineage.
    * - ``milo_bidirectional=True`` / ``localized_did_de=True``
      - ``m.bridge()`` (Milo / LEMUR)
-     - Opposing Milo neighbourhood differential abundance across sub-clusters within one coarse lineage, or sub-state LEMUR difference-in-differences differential expression diluted in lineage-wide pseudobulk differential expression.
+     - Opposing Milo neighborhood differential abundance across sub-clusters within one coarse lineage, or sub-state LEMUR difference-in-differences differential expression diluted in lineage-wide pseudobulk differential expression.
 ```

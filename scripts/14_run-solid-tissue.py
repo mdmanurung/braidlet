@@ -48,17 +48,28 @@ import braidlet as bl
 from braidlet._core import BackedRowView
 
 # Parameters -------------------------------------------------------------------
-INPUT_H5AD = (
-    Path("data/atlases/hlca_core.h5ad")
-    if Path("data/atlases/hlca_core.h5ad").exists()
-    else Path("/tmp/braidlet_datasets/hlca_core.h5ad")
-)
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_INPUT_H5AD = REPO_ROOT / "data" / "atlases" / "hlca_core.h5ad"
 SEED = 0
 N_PROG = 6
 N_GENES = 2000
 N_PERM_VAR = 199
 N_PERM_CONTRAST = 499
 CHUNK_SIZE = 16_384
+
+SMOKING_EVER_MAP: dict[str, str] = {
+    "never": "never",
+    "former": "ever",
+    "active": "ever",
+}
+DISSOCIATION_CLASS_MAP: dict[str, str] = {
+    "Cold protease 1h": "cold_protease",
+    "Cold protease overnight": "cold_protease",
+    "Collagenase + Elastase + DNAse": "warm_enzymatic",
+    "Collagenase A + DNAse": "warm_enzymatic",
+    "Collagenase D + DNAse": "warm_enzymatic",
+    "Dispase + collagenase": "warm_enzymatic",
+}
 
 TIER_COLS: list[str] = [
     "ann_level_1",
@@ -201,22 +212,6 @@ def _self_rss_gib() -> float:
     return float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) / (1024.0 * 1024.0)
 
 
-def _disambiguate_var(var_df: pd.DataFrame, col: str = "feature_name") -> pd.DataFrame:
-    var = var_df.copy()
-    raw_sym = var[col].astype(str).to_numpy()
-    seen: dict[str, int] = {}
-    fixed = []
-    for idx_nm, sym in zip(var.index.astype(str), raw_sym, strict=True):
-        if sym in seen:
-            seen[sym] += 1
-            fixed.append(f"{sym}__{idx_nm}")
-        else:
-            seen[sym] = 1
-            fixed.append(sym)
-    var[col] = fixed
-    return var
-
-
 def _max_tier_v_obs_diff(vdf: pd.DataFrame) -> float:
     """Maximum |max_tier(V_obs) - min_tier(V_obs)| across all (stratum, feature) groups."""
     diffs = []
@@ -289,7 +284,9 @@ def _compute_dissociation_protocol_qc(m: bl.Braidlet) -> pd.DataFrame:
         }
         for fn in m.feature_names:
             rec[f"mean_{fn}"] = float(grp[f"bulk_{fn}"].mean())
-            rec[f"sd_{fn}"] = float(grp[f"bulk_{fn}"].std(ddof=1)) if len(grp) > 1 else 0.0
+            rec[f"sd_{fn}"] = (
+                float(grp[f"bulk_{fn}"].std(ddof=1)) if len(grp) > 1 else float("nan")
+            )
         rows.append(rec)
     return pd.DataFrame(rows)
 
@@ -544,6 +541,11 @@ def _parse_args() -> argparse.Namespace:
         help="Output directory (default: runs/v1_solid_tissue)",
     )
     ap.add_argument(
+        "--data",
+        default=str(DEFAULT_INPUT_H5AD),
+        help=f"Path to HLCA Core .h5ad file (default: {DEFAULT_INPUT_H5AD})",
+    )
+    ap.add_argument(
         "--jobs",
         type=int,
         default=1,
@@ -558,9 +560,15 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     n_jobs = max(1, int(args.jobs))
     t_all = time.perf_counter()
+    input_h5ad = Path(args.data)
+    if not input_h5ad.exists():
+        raise FileNotFoundError(
+            f"HLCA Core input h5ad not found at {input_h5ad}. "
+            "Pass --data /path/to/hlca_core.h5ad"
+        )
 
     # 1. Single-pass backed='r' streaming + Mode D kNN audits ------------------
-    raw_ad = ad.read_h5ad(INPUT_H5AD, backed="r")
+    raw_ad = ad.read_h5ad(input_h5ad, backed="r")
     try:
         obs_cols = [
             "donor_id",
@@ -601,18 +609,24 @@ def main() -> None:
         ).astype(float)
 
         sm_na = obs["smoking_status"].isna().to_numpy()
-        sm_str = obs["smoking_status"].astype(str).to_numpy()
-        obs["smoking_status"] = pd.Series(sm_str, index=obs.index, dtype="object").where(
-            ~sm_na, np.nan
+        sm_str = obs["smoking_status"].astype(str).str.strip()
+        obs["smoking_status"] = sm_str.where(~sm_na, np.nan)
+        unmapped_sm = set(obs["smoking_status"].dropna().unique()) - set(SMOKING_EVER_MAP)
+        if unmapped_sm:
+            raise ValueError(
+                f"Unexpected smoking_status values in HLCA Core: {sorted(unmapped_sm)}"
+            )
+        obs["ever_smoker"] = obs["smoking_status"].map(SMOKING_EVER_MAP)
+
+        unmapped_proto = set(obs["tissue_dissociation_protocol"].dropna().unique()) - set(
+            DISSOCIATION_CLASS_MAP
         )
-        obs["ever_smoker"] = pd.Series(
-            np.where(sm_str == "never", "never", "ever"), index=obs.index, dtype="object"
-        ).where(~sm_na, np.nan)
-        obs["dissociation_class"] = np.where(
-            obs["tissue_dissociation_protocol"].str.startswith("Cold protease"),
-            "cold_protease",
-            "warm_enzymatic",
-        )
+        if unmapped_proto:
+            raise ValueError(
+                f"Unexpected tissue_dissociation_protocol values in HLCA Core: "
+                f"{sorted(unmapped_proto)}"
+            )
+        obs["dissociation_class"] = obs["tissue_dissociation_protocol"].map(DISSOCIATION_CLASS_MAP)
 
         trailing_missing_counts = {
             c: int((obs[c].isna() | (obs[c].astype(str).str.strip() == "None")).sum())
@@ -621,8 +635,7 @@ def main() -> None:
 
         raw_x = raw_ad.raw.X if raw_ad.raw is not None else raw_ad.X
         raw_var = raw_ad.raw.var if raw_ad.raw is not None else raw_ad.var
-        var_clean = _disambiguate_var(raw_var, "feature_name")
-        sub_ad = _BackedRawFacade(raw_x, obs, var_clean)
+        sub_ad = _BackedRawFacade(raw_x, obs, raw_var)
 
         meta_sample = (
             "study",
@@ -702,7 +715,7 @@ def main() -> None:
         t_cp = time.perf_counter()
         par_mask = (obs["tissue"] == "lung parenchyma").to_numpy()
         obs_par = obs.loc[par_mask].reset_index(drop=True)
-        sub_par = _BackedRawFacade(BackedRowView(raw_x, par_mask), obs_par, var_clean)
+        sub_par = _BackedRawFacade(BackedRowView(raw_x, par_mask), obs_par, raw_var)
         m_cur_paren = bl.fit(
             sub_par,
             donor_key="donor_id",
@@ -784,7 +797,7 @@ def main() -> None:
 
         sm_keep = obs["ever_smoker"].notna().to_numpy()
         obs_sm = obs.loc[sm_keep].reset_index(drop=True)
-        sub_ad_sm = _BackedRawFacade(raw_x, obs_sm, var_clean)
+        sub_ad_sm = _BackedRawFacade(BackedRowView(raw_x, sm_keep), obs_sm, raw_var)
         sub_ad_sm.obsp["connectivities"] = conn_full[sm_keep][:, sm_keep].tocsr()
         aud_smoke = m_cur_sample.annotation_audit(
             sub_ad_sm,

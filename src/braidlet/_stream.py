@@ -24,6 +24,7 @@ import pandas as pd
 from scipy import sparse
 
 from ._core import BackedRowView, check_finite_matrix, check_raw_counts, resolve_matrix
+from ._hdprovi import resolve_mudata_view
 
 ROOT_NAME = "__root__"
 MIN_VAR_FLOOR = 1e-12
@@ -789,15 +790,18 @@ def compute_level1_variance(
     min_donors_trend: int = 5,
     min_df_trend: int = 10,
     tree: CellTypeTree | None = None,
+    sums: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute exogenous depth-trend Level-1 variance ``v_{sv,r} = (a*mean(1/l) + b)/n``.
 
     Uses exact closed-form 2-variable ``(n - 1)``-weighted NNLS across samples with
     ``n >= 2``, collapsing to pooled ``sigma_hat^2 / n`` whenever ``normalized=True``,
     support is sparse, or depth is flat. When a leaf has ``counts <= 1`` everywhere
-    (``tot_df == 0``), inherits pooled cell variance from the lowest ancestor with
-    ``tot_df > 0`` (or cross-node median) rather than ``1e-12``, preventing ``prec=1e12``
-    explosion.
+    (``tot_df == 0``), or when all ``n >= 2`` samples have zero within-sample SSE while
+    donor means still vary across samples (e.g., nonzero singletons), inherits pooled cell
+    variance from the lowest informative ancestor (or cross-node median) rather than
+    ``1e-12``, preventing ``prec=1e12`` explosion on noisy singletons while keeping truly
+    constant-zero leaves unaffected by active siblings.
     """
     s_n, m_n = counts.shape
     r_n = sse.shape[2]
@@ -805,6 +809,7 @@ def compute_level1_variance(
     b_mat = np.full((m_n, r_n), np.nan, dtype=np.float64)
     v_mat = np.full((s_n, m_n, r_n), np.inf, dtype=np.float64)
     has_df = np.zeros(m_n, dtype=bool)
+    needs_fallback = np.zeros((m_n, r_n), dtype=bool)
 
     has_depth = (not normalized) and (sum_inv_lib is not None)
     mean_inv = np.zeros((s_n, m_n), dtype=np.float64)
@@ -828,9 +833,15 @@ def compute_level1_variance(
             x_var = float((w_df @ ((x_v - x_bar) ** 2)) / tot_df)
             depth_varies = x_var > 1e-12 * max(x_bar * x_bar, 1.0)
 
+        pos_v = n_v >= 1
+        n_pos_v = int(pos_v.sum())
         for r in range(r_n):
             y_v = sse[gt1, v, r] / w_df
             pooled = float((w_df @ y_v) / tot_df)
+            if pooled <= MIN_VAR_FLOOR and sums is not None and n_pos_v >= 2:
+                means_v = sums[pos_v, v, r] / n_v[pos_v]
+                if np.isfinite(means_v).all() and float(np.ptp(means_v)) > 1e-12:
+                    needs_fallback[v, r] = True
             if not depth_varies:
                 a_hat = 0.0
                 b_hat = max(pooled, MIN_VAR_FLOOR)
@@ -863,6 +874,35 @@ def compute_level1_variance(
             if not inherited:
                 a_mat[v, :] = 0.0
                 b_mat[v, :] = fallback_b
+
+    # Resolve nonzero-singleton trap: nodes with sse == 0 on n >= 2 samples whose donor
+    # means still vary across samples inherit informative ancestor/cross-node cell variance.
+    if needs_fallback.any():
+        for r in range(r_n):
+            bad_v = np.flatnonzero(needs_fallback[:, r])
+            if len(bad_v) == 0:
+                continue
+            good_mask = (
+                has_df
+                & (~needs_fallback[:, r])
+                & np.isfinite(b_mat[:, r])
+                & (b_mat[:, r] > MIN_VAR_FLOOR)
+            )
+            fb_r = float(np.median(b_mat[good_mask, r])) if good_mask.any() else MIN_VAR_FLOOR
+            for v in bad_v:
+                inherited = False
+                if tree is not None and m_n == tree.n_nodes:
+                    cur = int(tree.parent[v])
+                    while cur >= 0:
+                        if good_mask[cur]:
+                            a_mat[v, r] = a_mat[cur, r]
+                            b_mat[v, r] = b_mat[cur, r]
+                            inherited = True
+                            break
+                        cur = int(tree.parent[cur])
+                if not inherited:
+                    a_mat[v, r] = 0.0
+                    b_mat[v, r] = fb_r
 
     for v in range(m_n):
         n_v = counts[:, v]
@@ -1339,13 +1379,16 @@ def stream_from_anndata(
     gene_symbol_col: str | None = None,
     size_factors: str = "library",
     normalized: bool = False,
+    modality: str = "rna",
     chunk_size: int = 8_192,
 ) -> SufficientStats:
     """Single-pass streaming of in-RAM or ``backed='r'`` AnnData into ``SufficientStats``.
 
     Detaches immediately from ``adata`` upon return. Supports curated ``gene_sets``,
-    frozen ``DonorProgrammes``, ``scores_obsm`` (1D/2D/sparse/DataFrame), or ``scores_obs``.
+    frozen ``DonorProgrammes``, ``scores_obsm`` (1D/2D/sparse/DataFrame), ``scores_obs``,
+    and duck-typed ``MuData`` (selecting ``modality``).
     """
+    adata = resolve_mudata_view(adata, modality=modality)
     obs = adata.obs
     if scores_obsm is not None:
         if scores_obsm not in adata.obsm:
@@ -1446,17 +1489,73 @@ def stream_from_anndata(
 
     # Build feature projection W: (n_sel_genes, R) + optional center offset.
     if programmes is not None:
-        missing = [str(g) for g in programmes.genes if str(g) not in lookup]
-        if missing:
-            raise KeyError(f"Programme genes missing from AnnData: {missing[:5]}")
-        sel_cols = np.array([lookup[str(g)] for g in programmes.genes], dtype=np.int64)
-        w_mat = np.asarray(programmes.weights.T, dtype=np.float64)
-        offset = (
-            None
-            if getattr(programmes, "center", None) is None
-            else (np.asarray(programmes.center, dtype=np.float64) @ w_mat)
-        )
-        f_names = np.array([f"P{i + 1}" for i in range(w_mat.shape[1])], dtype=str)
+        prog_genes = [str(g) for g in programmes.genes]
+        w_raw = np.asarray(programmes.weights, dtype=np.float64)
+        custom_fn = getattr(programmes, "feature_names", None)
+        if custom_fn is not None and len(custom_fn) == w_raw.shape[0]:
+            f_names = np.asarray([str(x) for x in custom_fn], dtype=str)
+        else:
+            f_names = np.array([f"P{i + 1}" for i in range(w_raw.shape[0])], dtype=str)
+        allow_missing = bool(getattr(programmes, "allow_missing_genes", False))
+
+        if allow_missing:
+            present_mask = np.array([g in lookup for g in prog_genes], dtype=bool)
+            upper_lookup = {g.upper() for g in var_arr}
+            partial_progs: list[tuple[str, int, int]] = []
+            for r_i, p_nm in enumerate(f_names.tolist()):
+                nz = w_raw[r_i] > 0.0
+                req_genes = [prog_genes[j] for j in np.flatnonzero(nz)]
+                n_req = len(req_genes)
+                n_matched = int((nz & present_mask).sum())
+                gene_match_diag[str(p_nm)] = {
+                    "matched": n_matched,
+                    "requested": n_req,
+                    "match_frac": n_matched / max(n_req, 1),
+                }
+                if n_matched == 0:
+                    case_hits = sum(1 for g in req_genes if g.upper() in upper_lookup)
+                    hint = ""
+                    if case_hits > 0:
+                        hint = (
+                            " (found case-insensitive matches: check human UPPER vs mouse "
+                            "TitleCase)"
+                        )
+                    elif any(g.startswith("ENS") for g in var_arr[:20]):
+                        hint = " (var_names look like Ensembl IDs: pass gene_symbol_col=...)"
+                    raise ValueError(
+                        f"Weighted programme {p_nm!r} has no genes present in AnnData{hint}"
+                    )
+                if n_matched < n_req:
+                    partial_progs.append((str(p_nm), n_matched, n_req))
+            if partial_progs:
+                min_frac = min(m / max(q, 1) for _, m, q in partial_progs)
+                warnings.warn(
+                    f"{len(partial_progs)}/{len(f_names)} weighted programmes had partial gene "
+                    f"overlap in AnnData (min matched fraction={min_frac:.2f}); weights were "
+                    "renormalized over present genes (inspect diagnostics['gene_set_match']).",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            sel_cols = np.array(
+                [lookup[g] for g, ok in zip(prog_genes, present_mask, strict=True) if ok],
+                dtype=np.int64,
+            )
+            w_sub = w_raw[:, present_mask].copy()
+            row_sums = w_sub.sum(axis=1)
+            w_sub /= np.maximum(row_sums[:, None], 1e-12)
+            w_mat = w_sub.T
+            offset = None
+        else:
+            missing = [g for g in prog_genes if g not in lookup]
+            if missing:
+                raise KeyError(f"Programme genes missing from AnnData: {missing[:5]}")
+            sel_cols = np.array([lookup[g] for g in prog_genes], dtype=np.int64)
+            w_mat = w_raw.T
+            offset = (
+                None
+                if getattr(programmes, "center", None) is None
+                else (np.asarray(programmes.center, dtype=np.float64) @ w_mat)
+            )
         med_total = getattr(programmes, "median_total", None)
     else:
         assert gene_sets is not None

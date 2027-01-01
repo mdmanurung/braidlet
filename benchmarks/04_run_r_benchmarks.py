@@ -118,7 +118,11 @@ def _load_stephenson_baseline(steph_path: Path) -> tuple[ad.AnnData, sparse.csr_
     s_tab = obs[["patient_visit", "patient_id", "Collection_Day"]].drop_duplicates("patient_visit")
     s_tab["is_d0"] = (s_tab["Collection_Day"].astype(str) == "D0").astype(int)
     base_pv = set(
-        s_tab.sort_values(["patient_id", "is_d0"], ascending=[True, False])
+        s_tab.sort_values(
+            ["patient_id", "is_d0", "Collection_Day", "patient_visit"],
+            ascending=[True, False, True, True],
+            kind="mergesort",
+        )
         .drop_duplicates("patient_id")["patient_visit"]
         .tolist()
     )
@@ -767,7 +771,9 @@ def stage_analyze(steph_path: Path, out_dir: Path, stage_dir: Path, cleanup: boo
     br_cr6 = m6.bridge(da=cr6_native)
     assert len(br_cr6.identity_da["identity"].unique()) == 6
 
-    cr6_out = cr6_raw.merge(ct6_da, left_on="identity", right_index=True, how="left")
+    cr6_out = cr6_raw.merge(
+        ct6_da, left_on="identity", right_index=True, how="left", validate="1:1"
+    )
     cr6_out.to_csv(out_dir / "crumblr_6lin.csv", index=False)
     conc_cr6 = _da_concordance(cr6_out, alpha=ALPHA)
 
@@ -806,9 +812,9 @@ def stage_analyze(steph_path: Path, out_dir: Path, stage_dir: Path, cleanup: boo
     assert len(br_cr42_flat.identity_da["identity"].unique()) == 42
     assert len(br_cr42_hier.identity_da["identity"].unique()) == 42
 
-    cr42_out = cr42_raw.merge(ct42_flat_da, left_on="identity", right_index=True, how="left").merge(
-        ct42_hier_da, left_on="identity", right_index=True, how="left"
-    )
+    cr42_out = cr42_raw.merge(
+        ct42_flat_da, left_on="identity", right_index=True, how="left", validate="1:1"
+    ).merge(ct42_hier_da, left_on="identity", right_index=True, how="left", validate="1:1")
     cr42_out.to_csv(out_dir / "crumblr_42sub.csv", index=False)
 
     conc_cr42_flat = _da_concordance(
@@ -929,7 +935,7 @@ def stage_analyze(steph_path: Path, out_dir: Path, stage_dir: Path, cleanup: boo
             ),
         }
         if str(cat).startswith("Bulk-only"):
-            bcell_sub = sub[sub["gene"].isin(BCELL_COMP_MARKERS)]
+            bcell_sub = sub[sub["gene"].isin(BCELL_COMP_MARKERS) & sub["tested_in_dreamlet"]]
             rescued_sub = sub[sub["dl_n_lin_sig_global"] > 0]
             entry["bcell_comp_markers_6_zero_dreamlet_global_de"] = int(
                 (bcell_sub["dl_n_lin_sig_global"] == 0).sum()

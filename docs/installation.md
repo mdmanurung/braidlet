@@ -2,7 +2,7 @@
 
 ## Quick install
 
-`braidlet` requires Python ≥ 3.10 (tested on Python 3.10–3.14) and depends solely on `numpy`,
+`braidlet` requires Python ≥ 3.10 (tested on Python 3.10–3.13) and depends solely on `numpy`,
 `scipy`, `pandas`, and `anndata` (no PyTorch, JAX, or GPU required). We recommend installing
 into a dedicated virtual environment to avoid dependency conflicts with other single-cell
 packages.
@@ -28,7 +28,7 @@ below.
 
 ### Virtual environment
 
-Create a virtual environment with either `uv` or `conda` (Python 3.10–3.14 is supported).
+Create a virtual environment with either `uv` or `conda` (Python 3.10–3.13 is supported).
 
 For `venv`, we recommend [uv](https://github.com/astral-sh/uv):
 
@@ -90,7 +90,8 @@ braidlet demo --scenario hierarchical --out /tmp/braidlet_smoke
 
 For cohorts exceeding ~200,000 cells, pass the `.h5ad` file path directly to
 `bl.fit("atlas.h5ad", ...)` or `braidlet fit atlas.h5ad ...`. `braidlet` automatically opens
-the file in disk-backed (`backed="r"`) mode, streams raw cell counts in bounded `16,384`-cell
-chunks into immutable sufficient statistics, and closes the HDF5 handle immediately upon
-completion. On shared HPC clusters, align BLAS thread variables with your allocated CPU cores
-(`--threads 1` or `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1`).
+the file in disk-backed (`backed="r"`) mode, streams raw cell counts in bounded `8,192`-cell
+chunks (`16,384`-cell chunks for `annotation_audit()`) into immutable sufficient statistics, and
+closes the HDF5 handle immediately upon completion. On shared HPC clusters, align BLAS thread
+variables with your allocated CPU cores (`--threads 1` or
+`OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1`).

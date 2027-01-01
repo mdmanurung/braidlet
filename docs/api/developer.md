@@ -39,7 +39,7 @@ delta at `1.25M` cells).
    tl.AnnotationAuditResult
 ```
 
-## Stage-1 programme discovery & normalisation
+## Stage-1 program discovery & normalization
 
 Decoupled upstream cross-fitted donor gene-program discovery, pooled `scran` and library-size
 normalization factors, donor-level gene screening, species-aware technical gene filters, and
@@ -72,9 +72,10 @@ Gene Matrix Transposed (GMT) gene-set scoring.
 ## External tool adapters
 
 Schema adapters connecting external differential expression (`PyDESeq2` dictionaries and
-`MultiIndex` tables, `DESeq2`, `dreamlet`, `edgeR`, `scanpy`), differential abundance (`crumblr`
-with unnamed indices, `scCODA`, `propeller`), and neighborhood-level (`Milo`, `miloDE`,
-`LEMUR`) outputs to {meth}`braidlet.Braidlet.bridge`.
+`MultiIndex` tables, `DESeq2`, `dreamlet`, `edgeR`, `scanpy`, `HDProVI`), differential
+abundance (`crumblr` with unnamed indices, `scCODA`, `propeller`, `HDProVI`),
+neighborhood-level (`Milo`, `miloDE`, `LEMUR`), and HDProVI DRVI split-additive RNA decoder
+outputs to {class}`braidlet.Braidlet` and {meth}`braidlet.Braidlet.bridge`.
 
 ```{eval-rst}
 .. autosummary::
@@ -83,6 +84,8 @@ with unnamed indices, `scCODA`, `propeller`), and neighborhood-level (`Milo`, `m
 
    tl.adapt_de
    tl.adapt_da
+   tl.adapt_hdprovi_drvi
+   tl.adapt_hdprovi_split_tests
    tl.adapt_milo_da
    tl.adapt_milode
    tl.adapt_lemur
@@ -95,4 +98,5 @@ with unnamed indices, `scCODA`, `propeller`), and neighborhood-level (`Milo`, `m
    :nosignatures:
 
    tl.BridgeResult
+   tl.DRVIProgramSpec
 ```

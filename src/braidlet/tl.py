@@ -7,10 +7,12 @@ from ._bridge import (
     BridgeResult,
     adapt_da_table,
     adapt_de_table,
+    adapt_hdprovi_split_tests,
     adapt_lemur,
     adapt_milo_da,
     adapt_milode,
 )
+from ._hdprovi import DRVIProgramSpec, adapt_hdprovi_drvi
 from ._stream import CellTypeTree, SufficientStats, stream_from_anndata, stream_from_scores
 from .donor import (
     Discovery,
@@ -31,6 +33,7 @@ __all__ = [
     "AnnotationAuditResult",
     "BridgeResult",
     "CellTypeTree",
+    "DRVIProgramSpec",
     "Discovery",
     "DonorMoments",
     "SufficientStats",
@@ -38,6 +41,8 @@ __all__ = [
     "adapt_da_table",
     "adapt_de",
     "adapt_de_table",
+    "adapt_hdprovi_drvi",
+    "adapt_hdprovi_split_tests",
     "adapt_lemur",
     "adapt_milo_da",
     "adapt_milode",

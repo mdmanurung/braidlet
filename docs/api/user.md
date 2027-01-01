@@ -27,8 +27,12 @@ import braidlet as bl
 
 ## Model containers
 
-Fitted cell-level hierarchical mixed models are stored in {class}`~braidlet.Braidlet`, and
-cross-fitted donor gene programs are stored in {class}`~braidlet.DonorProgrammes`.
+Fitted cell-level hierarchical mixed models are stored in {class}`~braidlet.Braidlet`
+(constructed via {func}`~braidlet.fit`, {meth}`~braidlet.Braidlet.from_h5ad`,
+{meth}`~braidlet.Braidlet.from_hdprovi_drvi`, {meth}`~braidlet.Braidlet.from_scores`, or
+{meth}`~braidlet.Braidlet.load`; see {doc}`/tutorials/quick_start/data_loading` for HDProVI
+DRVI and `MuData` ingestion), and cross-fitted donor gene programs are stored in
+{class}`~braidlet.DonorProgrammes`.
 
 ```{eval-rst}
 .. autosummary::

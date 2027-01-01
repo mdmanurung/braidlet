@@ -175,7 +175,7 @@ def render_tasks_overview(out_path: Path) -> None:
     ax.text(
         0.5,
         0.955,
-        "braidlet v1.0: One Cell-Level Tree-Structured Bilinear Hierarchical Mixed Model",
+        "braidlet: One Cell-Level Tree-Structured Bilinear Hierarchical Mixed Model",
         ha="center",
         va="center",
         fontsize=9.5,
@@ -186,7 +186,7 @@ def render_tasks_overview(out_path: Path) -> None:
         0.5,
         0.912,
         "Zero upstream pseudobulking  |  Extract-and-detach streaming "
-        "(<1.5 GiB on 1.25M cells)  |  6 top-level exports",
+        "(1.5-2.7 GiB on 1.25M cells)  |  6 top-level exports",
         ha="center",
         va="center",
         fontsize=6.5,
@@ -199,13 +199,13 @@ def render_tasks_overview(out_path: Path) -> None:
     ax.text(
         0.145,
         0.75,
-        "Raw AnnData / backed='r' HDF5\n"
+        "AnnData / MuData / backed='r' HDF5\n"
         "+ CellTypeTree (1 to 5+ tiers)\n"
         "+ gene_sets / DonorProgrammes /\n"
-        "   scores_obsm / scores_obs",
+        "   HDProVI DRVI / scores_obsm",
         ha="center",
         va="center",
-        fontsize=6.2,
+        fontsize=6.1,
         color=COL_DARK,
         linespacing=1.35,
     )
@@ -324,13 +324,13 @@ def render_tasks_overview(out_path: Path) -> None:
         ),
         (
             "m.annotation_audit(adata)",
-            "4-mode chunked QC (<29 MiB)\nBleed bounds + advisory F_qc",
+            "4-mode chunked QC (0.2 MiB)\nBleed bounds + advisory F_qc",
             COL_INT,
             0.255,
         ),
         (
             "m.bridge(...) & bl.pl.*",
-            "PyDESeq2, crumblr, Milo, LEMUR\n6 unified Okabe-Ito plots",
+            "PyDESeq2, dreamlet, crumblr,\nHDProVI, Milo, LEMUR + 6 plots",
             COL_PURP,
             0.125,
         ),
@@ -701,17 +701,17 @@ def render_audit_and_bridges(out_path: Path) -> None:
     )
     ax.text(
         0.26,
-        0.305,
+        0.302,
         "1. ESCHR top-2 margin $u_i = 1 - (q_{(1)} - q_{(2)})$\n"
         "2. D-tier chain-rule entropy $H(L|i) = H(P|i) + H(L|P,i)$\n"
         "3. Active-edge directed bleed $\\Delta M_{s,jk}$ (exposure + batch)\n"
         "   + worst-case leakage bound $M_{jk}|\\hat\\mu_k - \\hat\\mu_j|$\n"
         "4. Within-leaf margin-activity slope $\\mathrm{Cov}(y_{ir}, u_i)/\\mathrm{Var}(u_i)$\n"
         "-> Advisory frontier F_qc & telescoping_qc_status\n"
-        "   (F2/F3 verified: 100% bleed sens., 0% discrete FPR, 11.5s / 0.2 MiB at 1.25M)",
+        "   (F2/F3: 100% bleed sens., 0% FPR, 11.5s / 0.2 MiB at 1.25M)",
         ha="center",
         va="center",
-        fontsize=5.65,
+        fontsize=5.35,
         color=COL_DARK,
         linespacing=1.32,
     )
@@ -723,13 +723,13 @@ def render_audit_and_bridges(out_path: Path) -> None:
     tools = [
         (
             "External DE Adapters",
-            "PyDESeq2 (dict / MultiIndex), DESeq2,\ndreamlet, edgeR, scanpy rank_genes_groups",
+            "PyDESeq2 (dict / MultiIndex), DESeq2,\ndreamlet, edgeR, scanpy, HDProVI",
             COL_ACT,
             0.62,
         ),
         (
             "External DA Adapters",
-            "crumblr (unnamed index), scCODA\n(Inclusion prob -> FDR), propeller",
+            "crumblr (unnamed index), HDProVI,\nscCODA (Inclusion prob -> FDR), propeller",
             COL_COMP,
             0.44,
         ),

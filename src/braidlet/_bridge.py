@@ -56,8 +56,23 @@ def adapt_de_table(
     p_col: str | None = None,
     default_identity: str = "all",
 ) -> pd.DataFrame:
-    """Adapt external DE output (PyDESeq2 dict/MultiIndex, dreamlet, DESeq2, edgeR, scanpy)."""
+    """Adapt external DE output (PyDESeq2 dict/MultiIndex, dreamlet, HDProVI, DESeq2, edgeR)."""
     if isinstance(df, dict):
+        # Unwrap HDProVI.differential_expression() dict {"rna": DataFrame, "protein": DataFrame}
+        if (
+            "rna" in df
+            and set(df.keys()).issubset({"rna", "protein"})
+            and isinstance(df["rna"], pd.DataFrame)
+        ):
+            return adapt_de_table(
+                df["rna"],
+                identity_col=identity_col,
+                gene_col=gene_col,
+                log2fc_col=log2fc_col,
+                fdr_col=fdr_col,
+                p_col=p_col,
+                default_identity=default_identity,
+            )
         frames = []
         for ident_key, sub in df.items():
             if sub is None or len(sub) == 0:
@@ -108,10 +123,18 @@ def adapt_de_table(
 
     g = _pick(out, gene_col, de_gene_cands, "DE")
     fc = _pick(
-        out, log2fc_col, ("log2fc", "logFC", "log2FoldChange", "logfoldchanges", "beta"), "DE"
+        out,
+        log2fc_col,
+        ("log2fc", "logFC", "log2FoldChange", "eb_lfc", "raw_lfc", "logfoldchanges", "beta"),
+        "DE",
     )
-    q = _pick(out, fdr_col, ("fdr", "adj.P.Val", "padj", "pvals_adj", "FDR", "qvalue"), "DE")
-    pv = _pick(out, p_col, ("p", "P.Value", "pvalue", "pvals", "PValue"), "DE")
+    q = _pick(
+        out,
+        fdr_col,
+        ("fdr", "adj.P.Val", "padj", "eb_fdr", "pvals_adj", "FDR", "qvalue"),
+        "DE",
+    )
+    pv = _pick(out, p_col, ("p", "P.Value", "pvalue", "eb_pvalue", "pvals", "PValue"), "DE")
     # Only treat scanpy's "group" as cell-type identity when no explicit default_identity was given
     # (avoids misreading two-group condition columns as cell types in per-cell-type scanpy DE).
     id_cands = (*de_id_cands, "group") if default_identity == "all" else de_id_cands
@@ -137,11 +160,12 @@ def adapt_da_table(
     identity_col: str | None = None,
     shift_col: str | None = None,
     fdr_col: str | None = None,
+    p_col: str | None = None,
     se_col: str | None = None,
     reference: str = "ref",
     comparison: str = "alt",
 ) -> pd.DataFrame:
-    """Adapt external DA output (crumblr unnamed index, scCODA, propeller) to braidlet schema."""
+    """Adapt external DA output (crumblr, HDProVI, scCODA, propeller) to braidlet schema."""
     da_id_cands = ("identity", "node", "cell_type", "Cell Type", "cluster", "index")
     if (
         identity_col is None
@@ -155,16 +179,21 @@ def adapt_da_table(
         out = df
     ic = _pick(out, identity_col, da_id_cands, "DA")
     sc = _pick(
-        out, shift_col, ("clr_shift", "logFC", "Final Parameter", "effect", "beta", "t"), "DA"
+        out,
+        shift_col,
+        ("clr_shift", "logFC", "log2fc", "Final Parameter", "effect", "beta", "t"),
+        "DA",
     )
     qc = _pick(
         out, fdr_col, ("clr_fdr", "adj.P.Val", "FDR", "fdr", "padj", "Inclusion probability"), "DA"
     )
+    pc = _pick(out, p_col, ("clr_p", "P.Value", "pvalue", "p", "PValue"), "DA")
     sec = _pick(out, se_col, ("clr_se", "SE", "se", "std_err"), "DA")
     if not (ic and sc and qc):
         raise ValueError("DA table must provide identity, shift, and fdr columns")
     sh, se, q_raw = _num(out, sc), _num(out, sec), _num(out, qc)
     q_fdr = np.clip(1.0 - q_raw, 0.0, 1.0) if qc == "Inclusion probability" else q_raw
+    p_vals = _num(out, pc) if pc else q_fdr
     ref_s = str(out["reference"].iloc[0]) if ("reference" in out and len(out)) else reference
     cmp_s = str(out["comparison"].iloc[0]) if ("comparison" in out and len(out)) else comparison
     return pd.DataFrame(
@@ -179,10 +208,90 @@ def adapt_da_table(
             "clr_se": se,
             "clr_low": sh - 1.96 * se if sec else np.nan,
             "clr_high": sh + 1.96 * se if sec else np.nan,
-            "clr_p": _num(out, "clr_p", q_fdr),
+            "clr_p": p_vals,
             "clr_fdr": q_fdr,
         }
     )
+
+
+def adapt_hdprovi_split_tests(
+    df: pd.DataFrame,
+    *,
+    fdr_cutoff: float | None = None,
+    hide_vanished: bool = True,
+) -> pd.DataFrame:
+    """Adapt ``HDProVI.test_split_effects()`` output into a normalized split-comparison table."""
+    from ._hdprovi import _coerce_bool_series
+
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("df must be a pandas DataFrame returned by HDProVI.test_split_effects()")
+    out = df.copy()
+    split_cands = ("split", "title", "feature", "program")
+    split_col = next((c for c in split_cands if c in out.columns), None)
+    if split_col is None:
+        if isinstance(out.index, pd.RangeIndex):
+            raise ValueError(
+                "HDProVI split test table must provide a 'split' column (or 'title'/'feature') "
+                "or a non-RangeIndex containing split names."
+            )
+        idx_name = out.index.name or "index"
+        out = out.reset_index()
+        out = out.rename(columns={idx_name: "split"})
+    elif split_col != "split":
+        out = out.rename(columns={split_col: "split"})
+
+    for req in ("eb_effect", "eb_pvalue", "eb_fdr"):
+        if req not in out.columns:
+            raise ValueError(f"HDProVI split test table missing required column {req!r}")
+
+    vanished_mask = (
+        _coerce_bool_series(out["vanished"])
+        if "vanished" in out.columns
+        else pd.Series(False, index=out.index, dtype=bool)
+    )
+    if hide_vanished:
+        out = out.loc[~vanished_mask].copy()
+        vanished_mask = vanished_mask.loc[out.index]
+
+    eb_fdr = pd.to_numeric(out["eb_fdr"], errors="coerce")
+    if fdr_cutoff is not None:
+        is_sig = (eb_fdr < float(fdr_cutoff)).fillna(False)
+    elif "is_sig" in out.columns:
+        is_sig = _coerce_bool_series(out["is_sig"])
+    else:
+        is_sig = (eb_fdr < 0.05).fillna(False)
+    res = pd.DataFrame(
+        {
+            "feature": out["split"].astype(str),
+            "original_dim_id": (
+                pd.to_numeric(out["original_dim_id"], errors="coerce")
+                if "original_dim_id" in out.columns
+                else np.nan
+            ),
+            "hdprovi_eb_effect": pd.to_numeric(out["eb_effect"], errors="coerce"),
+            "hdprovi_eb_t": (
+                pd.to_numeric(out["eb_t_stat"], errors="coerce")
+                if "eb_t_stat" in out.columns
+                else np.nan
+            ),
+            "hdprovi_p": pd.to_numeric(out["eb_pvalue"], errors="coerce"),
+            "hdprovi_fdr": eb_fdr,
+            "hdprovi_sig": is_sig.to_numpy(dtype=bool),
+            "donor_var_fraction": (
+                pd.to_numeric(out["donor_var_fraction"], errors="coerce")
+                if "donor_var_fraction" in out.columns
+                else np.nan
+            ),
+            "vanished": vanished_mask.to_numpy(dtype=bool),
+            "top_genes_pos": (
+                out["top_genes_pos"].astype(str) if "top_genes_pos" in out.columns else ""
+            ),
+            "top_genes_neg": (
+                out["top_genes_neg"].astype(str) if "top_genes_neg" in out.columns else ""
+            ),
+        }
+    )
+    return res.reset_index(drop=True)
 
 
 def adapt_milo_da(

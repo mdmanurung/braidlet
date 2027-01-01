@@ -111,14 +111,22 @@ run_crumblr_stephenson <- function(stage_dir, out_dir, resolution, seed) {
   })
   set.seed(seed)
 
-  meta <- fread(file.path(stage_dir, "steph_meta_donors.csv"), data.table = FALSE)
+  meta <- fread(
+    file.path(stage_dir, "steph_meta_donors.csv"),
+    colClasses = list(character = "patient_id"),
+    data.table = FALSE
+  )
   rownames(meta) <- meta$patient_id
   meta$Status <- factor(meta$Status, levels = c("Healthy", "Covid"))
   meta$Site <- factor(meta$Site)
   meta$sex <- factor(meta$sex)
 
   cnt_file <- if (resolution == "6lin") "steph_counts_6lin.csv" else "steph_counts_42sub.csv"
-  cnt_df <- fread(file.path(stage_dir, cnt_file), data.table = FALSE)
+  cnt_df <- fread(
+    file.path(stage_dir, cnt_file),
+    colClasses = list(character = "patient_id"),
+    data.table = FALSE
+  )
   rownames(cnt_df) <- cnt_df$patient_id
   cnt_mat <- as.matrix(cnt_df[, setdiff(colnames(cnt_df), "patient_id"), drop = FALSE])
   storage.mode(cnt_mat) <- "numeric"
@@ -374,7 +382,14 @@ run_dreamlet_42sub <- function(stage_dir, out_dir, seed) {
         }, error = function(e2) NULL)
       })
       parts <- Filter(Negate(is.null), parts)
-      if (length(parts) > 0L) do.call(rbind, parts) else data.frame()
+      if (length(parts) > 0L) {
+        res <- do.call(rbind, parts)
+        res$adj_P_within_assay <- res$adj.P.Val
+        res$adj.P.Val <- stats::p.adjust(res$P.Value, method = "BH")
+        res
+      } else {
+        data.frame()
+      }
     }
   )
   tested_assays <- if (nrow(tt42) > 0L) sort(unique(as.character(tt42$assay))) else character(0)
@@ -441,7 +456,7 @@ run_dreamlet_42sub <- function(stage_dir, out_dir, seed) {
       processAssays_min_samples = 4L,
       processAssays_min_count = 5L,
       processAssays_min_prop = 0.4,
-      dreamlet_min_cells = 10L
+      dreamlet_min_cells = 5L
     )
   )
   write_json_clean(metrics, file.path(stage_dir, "r_metrics_dreamlet_42sub.json"))

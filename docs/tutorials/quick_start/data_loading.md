@@ -80,3 +80,47 @@ braidlet fit onek1k.h5ad \
   --plots \
   --out results_onek1k
 ```
+
+## 4. Fitting from HDProVI DRVI split-additive RNA decoder outputs
+
+`braidlet` ingests multi-seed `hdprovi.consensus_drvi_programs()` and single-seed
+`HDProVI.get_split_effects()` dicts directly alongside an `AnnData`, a `backed="r"` `.h5ad`
+path, or a row-aligned `MuData` object without importing `hdprovi`, `torch`, or `mudata`:
+
+```python
+# Option A (default): count-space projection of DRVI gene scores onto raw UMI counts
+m_counts = bl.Braidlet.from_hdprovi_drvi(
+    adata,                     # or MuData(mod={"rna": ..., "protein": ...})
+    cons,                      # dict returned by hdprovi.consensus_drvi_programs(models, adata)
+    donor_key="donor",
+    identity_key=["lineage", "cell_type"],
+    batch_key="batch",
+    score_source="auto",       # defaults to "raw_counts" for formal donor-level inference
+    tiers=("reproducible",),
+    layer="counts",
+    audit_connectivities_obsp="connectivities",  # e.g., kNN graph built on X_hdprovi_u
+)
+
+# Option B (exploratory): decompose HDProVI per-cell knockout usages directly
+m_usage = bl.fit(
+    adata,
+    donor_key="donor",
+    identity_key=["lineage", "cell_type"],
+    batch_key="batch",
+    drvi=cons,
+    drvi_score_source="usage",
+    drvi_transform="none",     # preserve linear nat scale ("log1p" applies concave compression)
+)
+
+# Link HDProVI differential_expression() (auto-unwraps {"rna": df, "protein": df}) and DA tables
+br = m_counts.bridge(de={"CD14_Mono": hdprovi_de}, da=hdprovi_da)
+```
+
+:::{note}
+`score_source="auto"` defaults to `"raw_counts"` so donor-level variance decompositions,
+contrasts, and *P* values use `scran`-normalized raw UMI counts with exogenous inverse-library
+variance modeling—free of neural posterior shrinkage and double-log compression. Opt-in
+`score_source="usage"` emits an explicit warning noting variational shrinkage on sample
+residuals, encoder denoising of within-donor variance, and cross-donor training dependence;
+pass `transform="none"` when decomposing knockout usages on their native linear nat scale.
+:::

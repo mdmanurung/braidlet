@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.1.0 — HDProVI DRVI Decoder Compatibility, Variance-Form Tree-BP Stability & Audit Hardening
+
+### New Features
+- **Zero-dependency HDProVI DRVI compatibility (`_hdprovi.py`, `api.py`, `tl.py`)**: Added
+  `Braidlet.from_hdprovi_drvi()`, `bl.fit(..., drvi=...)`, `bl.tl.adapt_hdprovi_drvi()`,
+  `bl.tl.adapt_hdprovi_split_tests()`, and `bl.tl.DRVIProgramSpec` to ingest multi-seed
+  `hdprovi.consensus_drvi_programs()` and single-seed `HDProVI.get_split_effects()` outputs
+  alongside `AnnData`, disk-backed `.h5ad` files, or duck-typed `MuData` objects (`modality="rna"`)
+  with zero new core dependencies (`braidlet.__all__` remains frozen at 6 lazy exports).
+- **Count-space default for formal donor inference (`score_source="raw_counts"`)**: Defaults
+  `score_source="auto"` to L1-normalized raw-count projection of learned positive DRVI gene scores
+  (supporting partial gene overlap, `gene_symbol_col` mapping, and `scran`/library normalization).
+  Opt-in neural posterior modes (`score_source="usage"` and `score_source="z"`) emit explicit
+  warnings documenting variational shrinkage, `log1p` double-log compression, non-zero inactive
+  offsets, decoder-silent variance, and bipolar split cancellation.
+- **HDProVI external-tool bridges (`_bridge.py`)**: Extended `adapt_de_table()` to recognize
+  HDProVI `eb_lfc`/`eb_fdr`/`eb_pvalue`/`raw_lfc` columns and automatically unwrap
+  `HDProVI.differential_expression()` `{"rna": DataFrame, "protein": DataFrame}` dicts; extended
+  `adapt_da_table()` to recognize lowercase `log2fc` and preserve raw `pvalue` in `clr_p`.
+
+### Numerical Stability & Bug Fixes
+- **Variance-form Tree-BP & scale-aware Chung barrier (`_model.py`, `_stream.py`)**:
+  Re-parameterized scalar `tree_bp_solve` and grouped matrix `tree_bp_solve_grouped` in
+  noise-variance form ($v_{sc} \ge 0$) with cancellation-free Woodbury identities and a per-leaf
+  scale-aware Chung barrier, eliminating catastrophic cancellation and inactive-leaf variance
+  inflation when ultra-sparse programs contain exact-zero leaves ($p_{sc} \sim 10^{12}\text{–}10^{16}$).
+  Added a nonzero-singleton guard in `compute_level1_variance()` and weight normalization in
+  `_subtract_small_batch_fixed()`.
+- **Longitudinal empty-branch fix & exact frontier renormalization (`_model.py`)**: Fixed
+  `fit_tln_node` when `n_act == 0` on longitudinal designs ($U < S$) to allocate `donor_scores`
+  with $U$ donor rows instead of $S$ sample rows, and applied exact quotient-rule tangent
+  projection $(I - \tilde{q}\mathbf{1}^T)/S$ to frontier proportions and Louis influence matrices
+  whenever `excluded_fraction_mass > 0`, preserving $\sum_f dq_f = 0$ and $\sum_f dp_f^* = 0$.
+- **Row-aligned `MuData` facade & annotation audit NaN handling (`_hdprovi.py`, `_audit.py`)**:
+  Row-aligned `MuData.mod[modality]` to `MuData.obs_names` across `X`, `layers`, `raw`, `obsm`,
+  and `obsp` (rejecting duplicate barcodes and unaligned backed `MuData`); updated
+  `annotation_audit()` to drop only samples with missing covariates/batch (with a `UserWarning`)
+  rather than discarding all covariates, warn on longitudinal multi-batch donors, and compute
+  reference-invariant batch ranges under partial batch–exposure nesting.
+- **Benchmarks, solid-tissue script & supplementary bundler (`benchmarks/`, `scripts/`)**:
+  Fixed `run_dreamlet_42sub` fallback global Benjamini–Hochberg FDR recomputation in
+  `04_r_competitors.R`; replaced positional gene dedup, `/tmp` fallback, and catch-all recodes in
+  `14_run-solid-tissue.py`; anchored `15_bundle-supplementary-tables.py` with explicit `S25a–S25y`
+  and `S26a–S26c` numbering and verified legacy row stripping in `Table_S02`.
+
 ## v1.0.1 — Solid-Tissue and R/Bioconductor Validation, Edge-Case Bug Fixes, and Submission Readiness
 
 ### Bug Fixes
@@ -10,7 +55,7 @@
 ### Validation, Benchmarks & Documentation
 - **R/Bioconductor head-to-head benchmarks (`benchmarks/04_r_competitors.R`, `benchmarks/04_run_r_benchmarks.py`)**: Compared `braidlet` against `dreamlet 1.8.0`, `crumblr 1.2.0`, and `LEMUR 1.11.1` on the Stephenson COVID-19 cohort and Track 2 negative-binomial opposing-shift simulations.
 - **Five-tier solid-tissue validation (`scripts/14_run-solid-tissue.py`)**: Streamed the 584,944-cell Human Lung Cell Atlas (HLCA) Core reference across 5 nested annotation tiers (`4 -> 11 -> 27 -> 51 -> 61`), verifying exact variance conservation ($\le 5.55 \times 10^{-17}$), 100% cell retention, 2.08 GiB streaming RAM for curated gene sets, `584k`-cell scANVI neighborhood-graph auditing (`21.9 s`, `0.000 GiB` resident set size [RSS] delta), and solid-tissue ambient-RNA and dissociation diagnostics.
-- **Publication manuscript, figures, and Supplementary Tables (`scripts/15_bundle-supplementary-tables.py`)**: Resolved all citation and evidence placeholders, updated all figures and model schematics with publication labels and false discovery rate (FDR) markers, and assembled 89 numbered Supplementary Tables (`S00–S25ab`) with a reproducible manifest.
+- **Publication manuscript, figures, and Supplementary Tables (`scripts/15_bundle-supplementary-tables.py`)**: Resolved all citation and evidence placeholders, updated all figures and model schematics with publication labels and false discovery rate (FDR) markers, and assembled 89 numbered Supplementary Tables (`S00–S26c`) with a reproducible manifest.
 
 ## v1.0.0 — Unified Cell-Level Hierarchical Mixed Model
 
