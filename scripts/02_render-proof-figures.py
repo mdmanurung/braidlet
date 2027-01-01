@@ -35,6 +35,8 @@ from plotnine import (
     geom_col,
     geom_hline,
     geom_point,
+    geom_text,
+    geom_tile,
     ggplot,
     labs,
     position_dodge,
@@ -51,14 +53,39 @@ VERMILION = "#D55E00"
 PURPLE = "#CC79A7"
 GREY = "#7F7F7F"
 
+PRETTY_FEAT = {
+    "ISG_IFN": "Type I IFN",
+    "Myeloid_Alarmin": "Myeloid alarmin",
+    "Cytotoxic": "Cytotoxic",
+    "Plasmablast": "Plasmablast",
+    "T_Naive": "Naive T",
+}
+PRETTY_PARENT = {
+    "B_lineage": "B lineage",
+    "CD8_T": "CD8+ T",
+    "Myeloid": "Myeloid",
+    "NK": "NK",
+    "Unconv_T": "Unconv. T",
+}
+
+
+def _fdr_star(val: float) -> str:
+    if pd.isna(val):
+        return ""
+    if val < 0.01:
+        return "**"
+    if val <= 0.05:
+        return "*"
+    return ""
+
 
 def _house_theme() -> theme:
     return theme_classic(base_size=8) + theme(
         axis_title=element_text(size=8),
         axis_text=element_text(size=7, colour="black"),
-        plot_title=element_text(size=8.5, face="bold"),
+        plot_title=element_text(size=8.2, face="bold"),
         legend_title=element_text(size=7.5),
-        legend_text=element_text(size=7),
+        legend_text=element_text(size=6.8),
         legend_position="bottom",
         axis_line=element_line(colour="black", size=0.6),
         strip_background=element_blank(),
@@ -91,30 +118,64 @@ def _compose(plots: list[tuple[str, object]], out_stem: Path, src_df: pd.DataFra
     src_df.to_csv(f"{out_stem}.csv", index=False)
 
 
+def _melt_with_fdr(df: pd.DataFrame, axes_cols: list[tuple[str, str, str]]) -> pd.DataFrame:
+    rows = []
+    for _, r in df.iterrows():
+        feat = PRETTY_FEAT.get(str(r["feature"]), str(r["feature"]))
+        for val_col, fdr_col, lbl in axes_cols:
+            v = float(r[val_col])
+            fdr = float(r[fdr_col]) if fdr_col in df.columns else np.nan
+            rows.append(
+                {
+                    "feature": feat,
+                    "axis": lbl,
+                    "value": v,
+                    "fdr": fdr,
+                    "star": _fdr_star(fdr),
+                }
+            )
+    out = pd.DataFrame(rows)
+    span = max(float(out["value"].abs().max()), 1e-6)
+    out["star_y"] = np.where(
+        out["value"] >= 0, out["value"] + 0.06 * span, out["value"] - 0.06 * span
+    )
+    return out
+
+
 def main() -> None:
     tab_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("runs/v1_proof_figures/tables")
     out_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("runs/v1_proof_figures")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Fig 1: COVID contrast + 6->42 exact telescoping + severity cancellation
+    # Fig 1: COVID contrast + 6->42 hierarchical lineage decomposition + severity cancellation
     cov = pd.read_csv(tab_dir / "fig1_covid_contrast.csv")
     tele = pd.read_csv(tab_dir / "fig1_covid_telescoping.csv")
     sev = pd.read_csv(tab_dir / "fig1_severity_slopes.csv")
 
-    d1a = cov.melt(
-        id_vars=["feature"],
-        value_vars=["composition", "activity"],
-        var_name="axis",
-        value_name="shift",
+    d1a = _melt_with_fdr(
+        cov,
+        [
+            ("composition", "composition_fdr", "Composition"),
+            ("activity", "activity_fdr", "Intrinsic expr."),
+        ],
     )
     p1a = (
-        ggplot(d1a, aes(x="feature", y="shift", fill="axis"))
+        ggplot(d1a, aes(x="feature", y="value", fill="axis"))
         + geom_col(position=position_dodge(width=0.72), width=0.62)
+        + geom_text(
+            aes(y="star_y", label="star"),
+            position=position_dodge(width=0.72),
+            size=7,
+            colour="black",
+        )
         + geom_hline(yintercept=0.0, linetype="dashed", colour=GREY)
         + coord_flip()
-        + scale_fill_manual(values={"composition": BLUE, "activity": ORANGE})
+        + scale_fill_manual(values={"Composition": BLUE, "Intrinsic expr.": ORANGE})
         + labs(
-            title="COVID vs Healthy (6→42, 0% mass lost)", x="", y="Exposure shift (score)", fill=""
+            title="COVID-19 vs Healthy (6→42, 100% cells)",
+            x="",
+            y="Exposure shift (* FDR≤0.05, ** <0.01)",
+            fill="",
         )
         + _house_theme()
     )
@@ -125,7 +186,11 @@ def main() -> None:
         | ((tele["parent"] == "Myeloid") & (tele["feature"] == "Myeloid_Alarmin"))
         | ((tele["parent"] == "B_lineage") & (tele["feature"] == "Plasmablast"))
     ].copy()
-    tele_sel["label"] = tele_sel["parent"] + " : " + tele_sel["feature"]
+    tele_sel["label"] = (
+        tele_sel["parent"].map(lambda x: PRETTY_PARENT.get(str(x), str(x)))
+        + ": "
+        + tele_sel["feature"].map(lambda x: PRETTY_FEAT.get(str(x), str(x)))
+    )
     d1b = tele_sel.melt(
         id_vars=["label"],
         value_vars=["child_intrinsic_shift", "sublineage_turnover_shift"],
@@ -134,8 +199,8 @@ def main() -> None:
     )
     d1b["component"] = d1b["component"].map(
         {
-            "child_intrinsic_shift": "Child intrinsic",
-            "sublineage_turnover_shift": "Sub-lineage turnover",
+            "child_intrinsic_shift": "Within-subtype expr.",
+            "sublineage_turnover_shift": "Fine-subtype comp.",
         }
     )
     p1b = (
@@ -143,29 +208,46 @@ def main() -> None:
         + geom_col(width=0.62)
         + geom_hline(yintercept=0.0, linetype="dashed", colour=GREY)
         + coord_flip()
-        + scale_fill_manual(values={"Child intrinsic": ORANGE, "Sub-lineage turnover": BLUE})
+        + scale_fill_manual(
+            values={"Within-subtype expr.": ORANGE, "Fine-subtype comp.": BLUE}
+        )
         + labs(
-            title="Exact 6→42 telescoping (res < 1e-15)",
+            title="Hierarchical lineage decomposition (6→42)",
             x="",
-            y="Parent shift decomposition",
+            y="Broad-lineage shift decomposition",
             fill="",
         )
         + _house_theme()
     )
 
-    d1c = sev.melt(
-        id_vars=["feature"],
-        value_vars=["composition", "activity", "total"],
-        var_name="axis",
-        value_name="slope",
+    d1c = _melt_with_fdr(
+        sev,
+        [
+            ("composition", "composition_fdr", "Composition"),
+            ("activity", "activity_fdr", "Intrinsic expr."),
+            ("total", "total_fdr", "Model total"),
+        ],
     )
     p1c = (
-        ggplot(d1c, aes(x="feature", y="slope", fill="axis"))
+        ggplot(d1c, aes(x="feature", y="value", fill="axis"))
         + geom_col(position=position_dodge(width=0.75), width=0.65)
+        + geom_text(
+            aes(y="star_y", label="star"),
+            position=position_dodge(width=0.75),
+            size=6.5,
+            colour="black",
+        )
         + geom_hline(yintercept=0.0, linetype="dashed", colour=GREY)
         + coord_flip()
-        + scale_fill_manual(values={"composition": BLUE, "activity": ORANGE, "total": GREY})
-        + labs(title="Severity 0–5 slope cancellation", x="", y="Slope per severity step", fill="")
+        + scale_fill_manual(
+            values={"Composition": BLUE, "Intrinsic expr.": ORANGE, "Model total": GREY}
+        )
+        + labs(
+            title="Clinical severity 0–5 slope cancellation",
+            x="",
+            y="Slope per severity step (* FDR≤0.05)",
+            fill="",
+        )
         + _house_theme()
     )
     _compose(
@@ -177,9 +259,10 @@ def main() -> None:
         ),
     )
 
-    # Fig 2: Multi-tier variance shares (Covid) + Global/Branch/Leaf + Paired D0->D28
+    # Fig 2: Multi-tier variance shares (COVID-19) + 6->42 transfer + Paired D0->D28
     vdf = pd.read_csv(tab_dir / "fig1_curated_variance_tiers.csv")
     v_cov = vdf[(vdf["stratum"] == "Covid") & (vdf["tier"] == "author_cell_type")].copy()
+    v_cov["feature"] = v_cov["feature"].map(lambda x: PRETTY_FEAT.get(str(x), str(x)))
     d2a = v_cov.melt(
         id_vars=["feature"],
         value_vars=["composition_share", "activity_share", "interaction_share", "delta_share"],
@@ -188,18 +271,30 @@ def main() -> None:
     )
     d2a["component"] = d2a["component"].map(
         {
-            "composition_share": "C",
-            "activity_share": "A",
-            "interaction_share": "I",
-            "delta_share": "Δ",
+            "composition_share": "Comp. (C)",
+            "activity_share": "Expr. (A)",
+            "interaction_share": "Inter. (I)",
+            "delta_share": "Coupling (Δ)",
         }
     )
     p2a = (
         ggplot(d2a, aes(x="feature", y="share", fill="component"))
         + geom_col(width=0.62)
         + coord_flip()
-        + scale_fill_manual(values={"C": BLUE, "A": ORANGE, "I": GREEN, "Δ": VERMILION})
-        + labs(title="Covid 42-subtype variance (Site-adjusted)", x="", y="Share of V_obs", fill="")
+        + scale_fill_manual(
+            values={
+                "Comp. (C)": BLUE,
+                "Expr. (A)": ORANGE,
+                "Inter. (I)": GREEN,
+                "Coupling (Δ)": VERMILION,
+            }
+        )
+        + labs(
+            title="COVID-19 42-subtype variance (Site-adjusted)",
+            x="",
+            y="Share of total variance",
+            fill="",
+        )
         + _house_theme()
     )
 
@@ -225,25 +320,40 @@ def main() -> None:
             values={"ΔC (6→42)": BLUE, "ΔA (6→42)": ORANGE, "ΔΔ (6→42)": VERMILION}
         )
         + labs(
-            title="Exact 6→42 variance transfer (V_obs const)", x="", y="Variance transfer", fill=""
+            title="Exact 6→42 variance transfer (constant total)",
+            x="",
+            y="Variance transfer",
+            fill="",
         )
         + _house_theme()
     )
 
     paired = pd.read_csv(tab_dir / "fig2_paired_curated.csv")
-    d2c = paired.melt(
-        id_vars=["feature"],
-        value_vars=["composition", "activity"],
-        var_name="axis",
-        value_name="shift",
+    d2c = _melt_with_fdr(
+        paired,
+        [
+            ("composition", "composition_fdr", "Composition"),
+            ("activity", "activity_fdr", "Intrinsic expr."),
+        ],
     )
     p2c = (
-        ggplot(d2c, aes(x="feature", y="shift", fill="axis"))
+        ggplot(d2c, aes(x="feature", y="value", fill="axis"))
         + geom_col(position=position_dodge(width=0.72), width=0.62)
+        + geom_text(
+            aes(y="star_y", label="star"),
+            position=position_dodge(width=0.72),
+            size=7,
+            colour="black",
+        )
         + geom_hline(yintercept=0.0, linetype="dashed", colour=GREY)
         + coord_flip()
-        + scale_fill_manual(values={"composition": BLUE, "activity": ORANGE})
-        + labs(title="Paired D0→D28 (U = 10, Webb-6)", x="", y="D28 − D0 shift", fill="")
+        + scale_fill_manual(values={"Composition": BLUE, "Intrinsic expr.": ORANGE})
+        + labs(
+            title="Paired Day 0→28 curated shifts (n = 10)",
+            x="",
+            y="Day 28 − Day 0 shift (* FDR≤0.05)",
+            fill="",
+        )
         + _house_theme()
     )
     _compose(
@@ -255,41 +365,58 @@ def main() -> None:
         ),
     )
 
-    # Fig 3: Unsupervised donor pairing + kNN audit QC + TMS mouse spleen
+    # Fig 3: Donor abundance-expression coupling + 5x5 kNN boundary audit tile + TMS spleen
     dc = pd.read_csv(tab_dir / "fig3_donor_coords.csv")
     feat_pick = "P4" if "P4" in set(dc["feature"]) else str(dc["feature"].iloc[0])
     dc_p = dc[dc["feature"] == feat_pick].copy()
+    dc_p["Status_lbl"] = dc_p["Status"].map({"Covid": "COVID-19", "Healthy": "Healthy"})
     feat_lbl = "P4: Type I IFN" if feat_pick == "P4" else feat_pick
     p3a = (
-        ggplot(dc_p, aes(x="composition_coord", y="activity_coord", colour="Status"))
+        ggplot(dc_p, aes(x="composition_coord", y="activity_coord", colour="Status_lbl"))
         + geom_point(size=1.8, alpha=0.85)
-        + scale_colour_manual(values={"Covid": VERMILION, "Healthy": BLUE})
+        + scale_colour_manual(values={"COVID-19": VERMILION, "Healthy": BLUE})
         + labs(
-            title=f"Donor pairing ({feat_lbl}, n = 113)",
-            x="Composition coord",
-            y="Activity coord",
+            title=f"Abundance–expression coupling ({feat_lbl})",
+            x="Composition coordinate",
+            y="Intrinsic expression coordinate",
             colour="",
         )
         + _house_theme()
     )
 
-    qc = pd.read_csv(tab_dir / "fig4_telescoping_qc.csv")
-    qc_counts = qc["telescoping_qc_status"].value_counts().reset_index()
-    qc_counts.columns = ["status", "count"]
+    qc = pd.read_csv(tab_dir / "fig4_telescoping_qc.csv").copy()
+    qc["parent_lbl"] = qc["parent"].map(lambda x: PRETTY_PARENT.get(str(x), str(x)))
+    qc["feature_lbl"] = qc["feature"].map(lambda x: PRETTY_FEAT.get(str(x), str(x)))
+    qc["status_lbl"] = qc["telescoping_qc_status"].map(
+        {
+            "clean": "Clean",
+            "caution_bleed": "Caution: overlap",
+            "artifact_risk": "Artifact risk",
+        }
+    )
     p3b = (
-        ggplot(qc_counts, aes(x="status", y="count", fill="status"))
-        + geom_col(width=0.55)
+        ggplot(qc, aes(x="feature_lbl", y="parent_lbl", fill="status_lbl"))
+        + geom_tile(colour="white", size=0.6)
         + scale_fill_manual(
-            values={"clean": GREEN, "caution_bleed": ORANGE, "artifact_risk": VERMILION},
-            guide=None,
+            values={
+                "Clean": GREEN,
+                "Caution: overlap": ORANGE,
+                "Artifact risk": VERMILION,
+            }
         )
-        + labs(title="6→42 kNN telescoping QC", x="", y="Parent × feature pairs")
+        + labs(
+            title="6→42 nearest-neighbor boundary audit",
+            x="",
+            y="",
+            fill="",
+        )
         + _house_theme()
+        + theme(axis_text_x=element_text(angle=35, ha="right", size=6.5, colour="black"))
     )
 
     tms_path = tab_dir / "fig5_tms_variance.csv"
     panels = [("a", p3a), ("b", p3b)]
-    srcs = [dc_p.assign(panel="a"), qc_counts.assign(panel="b")]
+    srcs = [dc_p.assign(panel="a"), qc.assign(panel="b")]
     if tms_path.exists():
         tms_v = pd.read_csv(tms_path)
         tms_f = tms_v[tms_v["tier"] == tms_v["tier"].iloc[-1]].copy()
@@ -301,9 +428,9 @@ def main() -> None:
         )
         d3c["component"] = d3c["component"].map(
             {
-                "composition_share": "Composition (C)",
-                "activity_share": "Activity (A)",
-                "delta_share": "Pairing (Δ)",
+                "composition_share": "Comp. (C)",
+                "activity_share": "Expr. (A)",
+                "delta_share": "Coupling (Δ)",
             }
         )
         p3c = (
@@ -312,12 +439,17 @@ def main() -> None:
             + coord_flip()
             + scale_fill_manual(
                 values={
-                    "Composition (C)": BLUE,
-                    "Activity (A)": ORANGE,
-                    "Pairing (Δ)": VERMILION,
+                    "Comp. (C)": BLUE,
+                    "Expr. (A)": ORANGE,
+                    "Coupling (Δ)": VERMILION,
                 }
             )
-            + labs(title="TMS Mouse Spleen (n = 13, scran)", x="", y="Share of V_obs", fill="")
+            + labs(
+                title="Mouse spleen smoke check (n = 13)",
+                x="",
+                y="Share of total variance",
+                fill="",
+            )
             + _house_theme()
         )
         panels.append(("c", p3c))

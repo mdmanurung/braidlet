@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.1 — Solid-Tissue & R/Bioconductor Validation, Edge-Case Bug Fixes, and Submission Readiness
+
+### Bug Fixes
+- **Chunked annotation audit (`_audit.py`)**: Filtered `_batch_omnibus_test` masks by `keep_s` (`ok_v` / `ok_j`) so missing (`NaN`) exposure values alongside `batch_key` no longer trigger `LinAlgError` during `matrix_rank`.
+- **Empty internal branches in contrasts (`_model.py`)**: Populated finite identity `h_obs` and zero `donor_scores` in `fit_tln_node` when an internal branch has zero active samples (`n_act == 0`, e.g., after `subset_samples()`), preventing `AssertionError` in `_build_louis_frontier_influences`.
+- Added end-to-end regression test `test_e2e_nan_exposure_audit_and_empty_branch_contrast` (`29/29` tests passing).
+
+### Validation, Benchmarks & Documentation
+- **R/Bioconductor head-to-head benchmarks (`benchmarks/04_r_competitors.R`, `benchmarks/04_run_r_benchmarks.py`)**: Evaluated `dreamlet 1.8.0`, `crumblr 1.2.0`, and `LEMUR 1.11.1` against `braidlet` on Stephenson COVID-19 and Track 2 NB opposing-shift cohorts.
+- **5-tier solid-tissue validation (`scripts/14_run-solid-tissue.py`)**: Streamed the 584,944-cell Human Lung Cell Atlas (HLCA) Core reference across 5 nested annotation tiers (`4 -> 11 -> 27 -> 51 -> 61`), verifying exact variance conservation ($\le 5.55 \times 10^{-17}$), 100% cell retention, 2.08 GiB curated streaming RAM, 584k-cell scANVI graph auditing (`21.9 s`, `0.000 GiB` RSS delta), and solid-tissue ambient-RNA and dissociation diagnostics.
+- **Publication manuscript, figures & Supplementary Tables (`scripts/15_bundle-supplementary-tables.py`)**: Resolved all citation and evidence placeholders, refreshed all figures and model schematics with publication-ready labels and FDR markers, and assembled 89 numbered Supplementary Tables (`S00–S25ab`) with a reproducible manifest.
+
 ## v1.0.0 — Unified Tree-Structured Bilinear Hierarchical Mixed Model
 
 ### Architecture & API Unification

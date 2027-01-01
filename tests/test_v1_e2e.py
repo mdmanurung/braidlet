@@ -468,3 +468,71 @@ def test_e2e_real_tms_spleen_backed_smoke() -> None:
         assert abs(float(sub["observed"].iloc[0]) - float(sub["observed"].iloc[-1])) < 1e-11
     con = m.contrast("age_group", n_permutations=49, seed=0)
     assert (con.donor_split["excluded_fraction_mass"] < 1e-12).all()
+
+
+def test_e2e_nan_exposure_audit_and_empty_branch_contrast() -> None:
+    """Regression test for NaN-exposure batch audit and empty-branch subset contrasts."""
+    adata = bl.simulate("hierarchical", n_donors=18, cells_per_donor=120, seed=11)
+    # 1. Inject NaN exposure on a subset of donors and verify Mode D audit + batch_key
+    obs = adata.obs.copy()
+    donors = obs["donor"].astype(str).unique()
+    obs["exposure_na"] = obs["stratum"].astype(object)
+    obs.loc[obs["donor"].astype(str).isin(donors[:3]), "exposure_na"] = np.nan
+    adata.obs = obs
+
+    n = adata.n_obs
+    rows = np.arange(n, dtype=np.int64)
+    cols = (rows + 1) % n
+    w = sparse.csr_matrix(
+        (np.ones(n, dtype=np.float32), (rows, cols)),
+        shape=(n, n),
+    )
+    adata.obsp["connectivities"] = 0.5 * (w + w.T)
+
+    m = bl.fit(
+        adata,
+        donor_key="donor",
+        identity_key=["lineage", "identity"],
+        batch_key="batch",
+        scores_obsm="true_scores",
+        feature_names=("ISG_Global", "Cyto_Mixed"),
+    )
+    aud = m.annotation_audit(
+        adata,
+        connectivities_obsp="connectivities",
+        exposure="exposure_na",
+        batch_key="batch",
+    )
+    assert not aud.nodes.empty
+    assert np.isfinite(aud.nodes["mean_confidence"]).all()
+
+    # 2. Zero out an entire internal branch via sample subsetting and run m.contrast()
+    ad2 = bl.simulate("hierarchical", n_donors=20, cells_per_donor=120, seed=12)
+    branches = sorted(ad2.obs["lineage"].astype(str).unique())
+    drop_branch = branches[-1]
+    keep_donors = set(ad2.obs["donor"].astype(str).unique()[:14])
+    keep_mask = (ad2.obs["donor"].astype(str).isin(keep_donors)) & (
+        ad2.obs["lineage"].astype(str) != drop_branch
+    )
+    # Keep at least 1 cell of drop_branch in excluded donors so tree has the branch,
+    # then subset stats to keep_donors where that internal branch has n_act == 0.
+    m_full = bl.fit(
+        ad2[keep_mask | (~ad2.obs["donor"].astype(str).isin(keep_donors))].copy(),
+        donor_key="donor",
+        identity_key=["lineage", "identity"],
+        batch_key="batch",
+        scores_obsm="true_scores",
+        feature_names=("ISG_Global", "Cyto_Mixed"),
+    )
+    s_mask = np.isin(m_full.stats.donor_ids.astype(str), list(keep_donors))
+    m_sub = bl.Braidlet(
+        m_full.stats.subset_samples(s_mask),
+        donor_key=m_full.donor_key,
+        sample_key=m_full.sample_key,
+        identity_key=m_full.identity_key,
+        batch_key=m_full.batch_key,
+    )
+    con = m_sub.contrast("stratum", ref="control", n_permutations=19, seed=0)
+    assert not con.donor_split.empty
+    assert np.isfinite(con.donor_split["total"]).all()
+    assert (con.donor_split["excluded_fraction_mass"] < 0.01).all()

@@ -1,118 +1,179 @@
 # Benchmarks & Real-Data Validation
 
-## 0. `braidlet` v1.0.0 Tree-BHDM Verification & Million-Cell Scaling
+## 0. `braidlet` v1.0.0 Verification & Million-Cell Scaling
 
-All v1.0.0 unit & e2e tests (`28/28`, including `U1–U12` algebraic/statistical invariants),
-real-count falsification gates (`R1`, `R-Null-1`, `F1b`, `F2`, `F3_scale`), head-to-head Python
-competitor tracks (`MOFA2`, `PyDESeq2`, `pertpy` `Milo`), and four multi-atlas PBMC runs plus
-Tabula Muris Senis mouse spleen were verified (`OMP_NUM_THREADS=1`, fixed seeds); the full
-`reps_scale=1.0` raw Gamma–Poisson NB suite (`S1–S8`, `3,843 s`) passed **`18/20`** automated
-gates with zero upper-gate Type I error failures across all gated null regimes (see Section 1
-for the 2 conservative/simulator-bound exceptions):
+All v1.0.0 unit and end-to-end tests (28/28, including `U1–U12` algebraic and statistical
+invariants), real-count permutation and falsification gates (`R1`, `R-Null-1`, `F1b`, `F2`,
+`F3_scale`), head-to-head Python (`MOFA2`, `PyDESeq2`, `pertpy` `Milo`) and R/Bioconductor
+(`dreamlet`, `crumblr`, `LEMUR`) competitor benchmarks, and multi-atlas cohorts were verified
+under single-threaded BLAS (`OMP_NUM_THREADS=1`, fixed seeds). The full replicate-scale raw
+Gamma–Poisson Negative Binomial (NB) simulation suite (`S1–S8`, 3,843.3 s) passed **18/20**
+automated gates with zero upper-gate Type I error failures across all gated null regimes (see
+Section 1 for the 2 conservative/simulator-bound exceptions):
 
 | Suite / Cohort | Scale | Key Measured Result |
 |---|---|---|
-| **`U1–U12` & e2e Tests** (`tests/`) | `28/28` passed | Exact tier $V_{\text{obs}}$ conservation (`< 1e-12`), exact Matrix Tree-BP (`< 1e-10`), REML `(1\|batch)` null ratio `1.000`, `1–5` tier ontologies, offline `.save()`/`.load()`. |
-| **`S1–S8` Full Raw NB Suite** (`benchmarks/v1_nb_suite.py`, `reps_scale=1.0`) | `18/20` gates (`3,843 s`) | `cov95(C/A/Δ) = 98.3–100%` on `H0` at `60%` sparsity (`90–100%` all `32` regimes; deattenuated $\Delta$ ratio `1.017`); `S3` exogenous bias `-0.012` / FPR `0.058` vs raw `0.225`; `0%` Heywood collapse; `S8` audit power `1.000`. |
-| **Falsification Gates (`F1b`, `F2`, `F3_scale`)** | `160` reps + `1.25M`-cell audit | `F1b` cross-arm FPR `0.0375–0.0688`; `F2` bleed sensitivity `1.000`, discrete FPR `0.000`, hard-tree bias `0.0035`; `F3_scale` `1.25M` cells in **`11.5 s`** at **`0.2 MiB` RSS delta**. |
-| **Stephenson COVID-19 (`R1` + `R-Null-1`)** | `52,370` baseline cells (`57,146` total), `113` donors, `6 → 42` | `8.4 s` `backed="r"` at `0.51 GiB` RSS (`0.86 GiB` full proof + TMS); `31–32` frontier nodes (`Myeloid::other`), `excl_mass = 2.22e-16`, tele. residual `3.89e-16`, `V_obs` diff `2.78e-17`; `100` within-Site perms empirical FPR **`0.050–0.054`**. |
-| **OneK1K Million-Cell PBMC** (`scripts/11_run-onek1k.py`) | `1,246,749` cells, `981` donors, `75` pools, `6 → 28` | Curated `backed="r"` stream **`271.4 s`** at **`2.72 GiB` RSS** (`8.93 GiB` full-suite peak vs `54.1 GiB` in v0.9.0); `28/28` retained (`excl_mass = 0.0`); `V_obs` diff **`1.39e-17`**; `75`-pool REML removes **`8.7–71.2%`** pool variance. |
-| **TMS Mouse Spleen** (`scripts/01_compute-proof-tables.py`) | `13` mice (`2` tiers, `species="auto"`) | `41.15 s` unsupervised (`3`-programme) variance + contrast suite (`0.86 GiB` shared peak RSS), `V_obs` tier diff **`0.0`**, `excluded_mass = 0.0`. |
+| **`U1–U12` & e2e Tests** (`tests/`) | 28/28 passed | Exact total-variance conservation across annotation tiers ($< 10^{-12}$), exact repeated-measures mixed-model equivalence ($< 10^{-10}$), random-effects batch-null ratio 1.000, 1–5 tier ontologies, offline `.save()`/`.load()`. |
+| **`S1–S8` Full Raw NB Suite** (`benchmarks/v1_nb_suite.py`) | 18/20 gates (3,843 s) | 95% jackknife CI coverage for composition ($C$), cell-intrinsic expression ($A$), and donor coupling ($\Delta$) = 98.3%–100% on nulls at 60% sparsity (90.0%–100% across all 32 regimes; attenuation-corrected $\Delta$ ratio 1.017); exogenous cell-level variance bias $-0.012$ / null FPR 0.058 vs raw $s^2/n$ 0.225; 0.0% boundary collapse; boundary-audit power 1.000. |
+| **Falsification Gates (`F1b`, `F2`, `F3_scale`)** | 160 reps + 1.25M-cell audit | Cross-arm leakage FPR 0.0375–0.0688; boundary-bleed sensitivity 1.000, discrete FPR 0.000, hard-label bias 0.0035; 1.25M-cell nearest-neighbor audit in **11.5 s** at **0.2 MiB** RSS increase. |
+| **Stephenson COVID-19 (`R1` + `R-Null-1`)** | 52,370 baseline cells (57,146 total), 113 donors, 6 $\to$ 42 | 8.4 s `backed="r"` curated stream at 0.51 GiB RSS (0.86 GiB full proof + mouse-spleen suite); 31–32 contrast nodes with residual myeloid pool (excluded cell fraction $2.22 \times 10^{-16}$), lineage decomposition residual $3.89 \times 10^{-16}$, tier variance diff $2.78 \times 10^{-17}$; 100 within-Site permutations empirical FPR **0.050–0.054**. |
+| **OneK1K Aging PBMC** (`scripts/11_run-onek1k.py`) | 1,246,749 cells, 981 donors, 75 pools, 6 $\to$ 28 | Curated `backed="r"` stream **271.4 s** at **2.72 GiB** RSS (8.93 GiB full-suite peak vs 54.1 GiB in v0.9.0); 28/28 subtypes retained (0.0% cells excluded); tier variance diff **$1.39 \times 10^{-17}$**; 75-pool random-effects adjustment removes **8.7%–71.2%** of total inter-donor variance. |
+| **HLCA Core Lung (Solid Tissue)** (`scripts/14_run-solid-tissue.py`) | 584,944 cells, 107 donors (166 samples), 14 datasets, 5 tiers (4 $\to$ 61) | Curated `backed="r"` stream **152.5 s** at **2.08 GiB** RSS (**3.45 GiB** full-suite peak); 5-tier variance diff **$2.78 \times 10^{-17}$**; 100% cells retained across 11 contrasts (closure residual $5.31 \times 10^{-16}$); 7.6%–59.7% parenchyma batch variance removed; 584k-cell scANVI graph audit in **21.9 s** (**0.000 GiB** RSS delta). |
+| **Tabula Muris Senis Spleen** (`scripts/01_compute-proof-tables.py`) | 13 mice, 3 lineages (`species="auto"`) | Cross-species species-detection and disk-backed `scran` smoke check: 41.15 s unsupervised (3-programme) variance and age-contrast suite (0.86 GiB shared peak RSS), 13/13 mice retained, 0.0% cells excluded. |
 
 ## 1. Full Raw Negative Binomial Simulation Suite (`S1–S8`, `braidlet 1.0.0`)
 
-Generated by `benchmarks/v1_nb_suite.py --reps-scale 1.0` (`3,843.3 s`, `OMP_NUM_THREADS=1`,
+Generated by `benchmarks/v1_nb_suite.py --reps-scale 1.0` (3,843.3 s, `OMP_NUM_THREADS=1`,
 raw integer Gamma–Poisson NB counts, zero Gaussian shortcuts):
 
 | Suite | Focus | Key v1.0.0 Result | Comparator / Negative Control | Gate |
 |---|---|---|---|---|
-| **S1** (`32` regimes, `D=30/80`, `1–60%` `<2` cells) | Sparsity, closure & deattenuated $\Delta$ | `cov95(C/A/Δ) = 98.3–100%` on `H0` (`90–100%` all `32` regimes); deattenuated $\Delta$ ratio **`1.017`**; `60%` `H0` FPR `0.000–0.067` (zero inflation) | Naive `raw - CAI` max `H0` FPR `0.133` | `2/3` (`0/60` in `D=30` orthog. null below `>= 0.015` lower bound) |
-| **S2** (`cDC1` null + `ASDC` absent) | Zero-leakage frontier & `P::other` | `cDC1` null FPR **`0.067`**, `excl_mass = 4.26e-17`, `ASDC` estimable `0.0%` | Multivariate EB-GLS negative control FPR **`0.750`** | `3/3` PASS |
-| **S3** (`H0` zero-inflated depth confound) | Exogenous Level-1 NNLS variance | Bias **`-0.012`**, `H0` FPR **`0.058`** (`H1` power `0.608`) | Raw $s^2/n$ bias `-0.024`, `H0` FPR **`0.225`** (`H1` power `0.492`) | `2/2` PASS |
-| **S4** (Binary parent shift) | Bottom-up telescoping | Regime A: **`97.3%`** turnover; Regime B: **`97.7%`** intrinsic; closure **`2.78e-16`** | — | `3/3` PASS |
-| **S5** (Correlated siblings, `28.8%` zeros) | TLN vs Dirichlet–Multinomial | TLN sibling $r =$ **`0.718`**, $C$ ratio **`1.007`** | DM sibling $r = 0.634$, $C$ ratio `1.127` | `2/2` PASS |
-| **S6** (`D=48` + `D=16` stress) | Global/branch/leaf attribution & Heywood | `100%` global selection pan-lineage, `100%` rejection on branch/leaf, **`0.0%`** Heywood at `D=16`, max global share err **`0.0086`** | — | `4/4` PASS |
-| **S7** (`U=10` Webb-6 + `D=40` cont.) | Longitudinal & continuous contrasts | Null max FPR **`0.0375`** (`80` reps); continuous cancel `comp` **`1.000`**, `act` **`1.000`** | Bulk linear slope cancel power `0.517` | `1/2` (bulk `0.517` > `< 0.25` simulator ceiling; `braidlet` `1.000`) |
-| **S8** (Differential boundary bleed) | Separation principle & audit power | Audit power **`1.000`** (`p<0.01`), hard-tree bias **`-0.0012`** | Naive soft-avg act bias **`-0.578`**; hard conf. promo DA shift **`-0.107`** | `1/1` PASS |
+| **S1** (32 regimes, $D=30/80$, 4.5%–59.4% entries $<2$ cells) | Sparsity, CI coverage & attenuation-corrected $\Delta$ | 95% jackknife coverage 98.3%–100% on nulls at 60% sparsity (90.0%–100% all 32 regimes; conservative on quadratic functionals); attenuation-corrected $\Delta$ ratio **1.017**; 60% null FPR 0.000–0.067 | Naive plug-in subtraction max null FPR 0.133; complete-case donor retention drops to 0.0% at $\ge 30\%$ sparsity | 2/3 (0/60 in $D=30$ orthogonal 60%-sparse null below $\ge 0.015$ lower bound) |
+| **S2** (`cDC1` null + `ASDC` absent in one arm) | Zero-leakage contrasts & residual pooling | `cDC1` null FPR **0.067**, excluded cell fraction $4.26 \times 10^{-17}$, `ASDC` estimable 0.0% | Multivariate cross-subtype pooling control FPR **0.750** (mean false shift $+0.209$), `ASDC` falsely estimable 100% | 3/3 PASS |
+| **S3** (Zero-inflated depth-confounded null & shift) | Exogenous inverse-library variance modeling | Bias **$-0.012$**, null FPR **0.058** (power 60.8%); matches pooled variance (null FPR 0.058, power 60.0%) under homogeneous depth while protecting heteroscedastic regimes | Raw $s^2/n$ bias $-0.024$, null FPR **0.225** (power 49.2%); Smyth empirical Bayes null FPR 0.067 | 2/2 PASS |
+| **S4** (Binary broad-lineage shift) | Hierarchical lineage decomposition | Pure fine-subtype shift: **97.3%** fine-subtype compositional share; uniform DE shift: **97.7%** within-subtype share; max closure error $2.78 \times 10^{-16}$ | — | 3/3 PASS |
+| **S5** (Correlated siblings, 28.8% zeros) | Tree logistic-normal vs Dirichlet–Multinomial | Sibling correlation $r =$ **0.718**, compositional variance accuracy **1.007$\times$** | Dirichlet–Multinomial $r = 0.634$, variance accuracy 1.127$\times$; fixed-pseudocount CLR $+0.5$ reaches $r = 0.816$ on log-ratios but cannot estimate simplex variance $C$ | 2/2 PASS |
+| **S6** ($D=48$ + $D=16$ small-$D$ stress) | Multi-level variance attribution & boundary stability | 100% pan-lineage selection, 100% rejection on branch/single-subtype regimes, max global-share error **0.0086**, 0.0% boundary collapse at $D=16$ | Unconstrained EM also had 0.0% collapse in this $D=16$ regime (no collapse triggered) | 4/4 PASS |
+| **S7** ($U=10$ longitudinal + $D=40$ continuous) | Repeated-measures & continuous contrasts | Null max FPR **0.0375** (80 reps); continuous opposing shift: compositional power **1.000**, intrinsic expression power **1.000** | Bulk linear slope power 0.517 (partial cancellation left residual bulk slope; model total power 0.850) | 1/2 (bulk 0.517 > $< 0.25$ simulator ceiling; `braidlet` 1.000) |
+| **S8** (Exposure-dependent boundary bleed) | Non-destructive boundary audit vs soft/filtered labels | Audit power **1.000** ($p<0.01$), hard-label bias **$-0.0012$** | Naive soft-probability averaging expression bias **$-0.578$**; confidence-threshold filtering abundance shift **$-0.107$** | 1/1 PASS |
 
 ## 2. Head-to-Head Python Competitor Benchmarks (`braidlet 1.0.0`)
 
-Generated by `benchmarks/02_head_to_head_competitors.py` (`843.9 s`, `seed=0`, `braidlet 1.0.0`,
-`mofapy2 0.7.5` {cite:p}`Argelaguet2020`, `pydeseq2 0.5.4` {cite:p}`Love2014`, `pertpy 1.4.0`
-{cite:p}`Dann2022`, `scanpy 1.12.6`). R/Bioconductor-only tools (`dreamlet`, `crumblr`, `LEMUR`,
-`CS-CORE`, `MOFAcellulaR`) were not executed in this offline Python environment.
+Generated by `benchmarks/02_head_to_head_competitors.py` (843.9 s, `seed = 0`, comparing
+`braidlet 1.0.0`, `mofapy2 0.7.5` {cite:p}`Argelaguet2020`, `pydeseq2 0.5.4`
+{cite:p}`Love2014,Muzellec2023`, `pertpy 1.4.0` {cite:p}`Dann2022,Heumos2026`, and
+`scanpy 1.12.6` {cite:p}`Wolf2018`).
 
 ### Track 1: Multi-donor factor recovery (`braidlet` v1.0.0 vs `MOFA2`)
 
-| Dataset | Method | Donors / Views | Donor `\|r\|` | Loading Cos (Cons. / Best) | COVID AUROC | CCA $r_1$ | Runtime | Decomposes $C,A,\Delta$ |
+| Dataset | Method | Donors / Views | Donor $\|r\|$ | Loading Cos (Cons. / Best) | COVID AUROC | CCA $r_1$ | Runtime | Decomposes $C,A,\Delta$ |
 |---|---|---:|---:|---:|---:|---:|---:|:---:|
-| Sim Balanced (`0.1% <2`) | `braidlet v1.0` | 40 / 8 | **0.947** | **0.921** / 0.921 | — | — | **2.6 s** | Yes |
-| Sim Balanced (`0.1% <2`) | `MOFA2` | 40 / 8 | 0.722 | 0.681 / 0.702 | — | — | 4.3 s | No |
-| Sim Sparse (`28.0% <2`) | `braidlet v1.0` | 40 / 8 | **0.965** | **0.892** / 0.892 | — | — | **1.1 s** | Yes |
-| Sim Sparse (`28.0% <2`) | `MOFA2` | 40 / 8 | 0.579 | 0.590 / 0.584 | — | — | 3.8 s | No |
-| Stephenson (`6` lin.) | `braidlet v1.0` | 113 / 6 | — | — | **0.861** | **0.993** | 83.3 s | Yes |
-| Stephenson (`6` lin.) | `MOFA2` | 113 / 6 | — | — | 0.850 | **0.993** | **23.7 s** | No |
-| Stephenson (`42` sub.) | `braidlet v1.0` | 113 / **42** | — | — | 0.860 | **0.984** | 87.0 s | Yes |
-| Stephenson (`42` sub.) | `MOFA2` | 113 / 34 | — | — | **0.933** | **0.984** | **31.9 s** | No |
+| Sim Balanced (0.1% $<2$ cells) | `braidlet v1.0` | 40 / 8 | **0.947** | **0.921** / 0.921 | — | — | **2.6 s** | Yes |
+| Sim Balanced (0.1% $<2$ cells) | `MOFA2` | 40 / 8 | 0.722 | 0.681 / 0.702 | — | — | 4.3 s | No |
+| Sim Sparse (28.0% $<2$ cells) | `braidlet v1.0` | 40 / 8 | **0.965** | **0.892** / 0.892 | — | — | **1.1 s** | Yes |
+| Sim Sparse (28.0% $<2$ cells) | `MOFA2` | 40 / 8 | 0.579 | 0.590 / 0.584 | — | — | 3.8 s | No |
+| Stephenson (6 lineages) | `braidlet v1.0` | 113 / 6 | — | — | **0.861** | **0.993** | 83.3 s | Yes |
+| Stephenson (6 lineages) | `MOFA2` | 113 / 6 | — | — | 0.850 | **0.993** | **23.7 s** | No |
+| Stephenson (42 subtypes) | `braidlet v1.0` | 113 / **42** | — | — | 0.860 | **0.984** | 87.0 s | Yes |
+| Stephenson (42 subtypes) | `MOFA2` | 113 / 34 | — | — | **0.933** | **0.984** | **31.9 s** | No |
 
-*Caveat*: Simulated cohorts use a shared cross-view loading basis and `min_cells=2` views
-(favorable to `braidlet`'s pooled covariance model). On real Stephenson `42` subtypes, `braidlet`
-v1.0.0 runs **`3.6×` faster** than v0.9.0 (`87.0 s` vs `311.3 s`) while retaining all `42/42`
-subtypes and decomposing $C, A, I, \Delta$, whereas `MOFA2` runs `2.7×` faster (`31.9 s`) with
-higher COVID-19 AUROC (`0.933` vs `0.860`) while dropping `8/42` sparse subtypes.
+*Caveat*: Simulated cohorts use a shared cross-view loading basis and `min_cells = 2` views
+(favorable to `braidlet`'s pooled covariance model; standard `MOFAcellulaR` workflows recommend
+`min_cells >= 15–25` {cite:p}`RamirezFlores2023`). On real Stephenson 42 subtypes, `braidlet`
+v1.0.0 runs **3.6$\times$ faster** than v0.9.0 (87.0 s vs 311.3 s) while retaining all 42/42
+subtypes and decomposing $C, A, I, \Delta$, whereas `MOFA2` runs 2.7$\times$ faster (31.9 s)
+with higher unsupervised COVID-19 AUROC (0.933 vs 0.860) while dropping 8/42 sparse subtypes.
 
-### Track 2: Simpson's cancellation (`5` NB reps, `240` genes, `D=30`)
+### Track 2: Opposing-shift (Simpson's cancellation) NB benchmark (Python & R/Bioconductor)
 
-| Method | Cancelled TPR | Pure-Activity TPR | Pure-Comp. FPR | Null FPR | `Mono` DA Detected | Joint Cancel Decomposed | Runtime |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Bulk `PyDESeq2` | 76.0% | 100.0% | **99.3%** | 7.3% | — | 0.0% | 1.23 s |
-| Per-lineage `PyDESeq2` (`Mono`) | **100.0%** | **100.0%** | 1.3% | 1.5% | — | 0.0% | 1.20 s |
-| `pertpy` `Milo` (`SpatialFDR<0.10`) | — | — | — | — | 69.7% nhoods | 0.0% | 33.80 s |
-| **`braidlet v1.0` (`199` draws)** | 61.3% | 68.7% | **0.7%** | **1.2%** | **100.0%** | **61.3%** | **0.64 s** |
+Evaluated on identical raw NB cohorts ($D = 30$, $K = 4$, 240 genes, 5 replicates, exact RNG
+parity verified between `benchmarks/02_head_to_head_competitors.py` and
+`benchmarks/04_run_r_benchmarks.py`):
 
-### Track 3: Stephenson 2021 COVID-19 synthesis (`57,146` cells, `113` donors, `5,522` common genes)
+| Method | Ecosystem | Cancelled TPR | Pure-Expr. TPR | Pure-Comp. FPR | Null FPR | Monocyte DA Power | Joint Cancel Decomposed | Runtime/rep | Peak RSS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`braidlet` v1.0.0** (199 draws) | Python | 61.3% *(100% sig.)* | 68.7% | **0.7%** | **1.2%** | **100.0%** | **61.3%** *(100% sig.)* | 0.81 s | **0.30 GiB** |
+| **`dreamlet` 1.8.0** (Mono, global FDR) | R/Bioc | **100.0%** | **100.0%** | **0.7%** | **0.2%** | — | 0.0% | 2.00 s *(4 lin.)* | 1.16 GiB |
+| **`dreamlet` 1.8.0** (Mono, within-Mono FDR) | R/Bioc | **100.0%** | **100.0%** | 2.7% | 1.7% | — | 0.0% | 2.00 s *(4 lin.)* | 1.16 GiB |
+| **`crumblr` 1.2.0** (CLR DA) | R/Bioc | — | — | — | — | **100.0%** | 0.0% | **0.02 s** | 1.16 GiB |
+| Bulk `PyDESeq2` 0.5.4 | Python | 76.0% | 100.0% | **99.3%** | 7.3% | — | 0.0% | 1.23 s | — |
+| Per-lineage `PyDESeq2` (Mono) | Python | **100.0%** | **100.0%** | 1.3% | 1.5% | — | 0.0% | 1.20 s *(1 lin.)* | — |
+| `pertpy` `Milo` (`SpatialFDR < 0.10`) | Python | — | — | — | — | 69.7% nhoods | 0.0% | 33.80 s | — |
 
-- **Runtimes (`~Site + sex + Status`)**: full `braidlet v1.0` (`103.4 s`) vs `6`-lineage
-  `PyDESeq2` (`190.6 s`), `pertpy` `Milo` (`483.6 s`, `1,199` neighborhoods, `321` significant),
-  and bulk `PyDESeq2` (`56.6 s`).
-- **Ecosystem bridging (`m.bridge()`)**: `PyDESeq2` max programme top-gene overlap = **`100%`**,
-  with the `6` unsupervised programmes covering `2.0%–12.0%` of per-lineage DE genes. `Milo`
-  median `logFC` vs `braidlet` TLN CLR correlates at Pearson $r = 0.543$ ($p = 0.266$), agreeing
-  on `B_lineage` expansion (`+0.69` / `+0.42`) and `Unconv_T` depletion (`-0.61` / `-0.41`) while
-  `Milo` detects sub-lineage `Myeloid` expansion (`+1.11`, `49.6%` nhoods sig) averaged out in
-  coarse lineage CLR (`-0.08`).
-- **Discordance resolution**:
-  - **Bulk-only `PyDESeq2` (`n=14`, 0 lineage DE)**: median `braidlet` composition share
-    **`50.6%`** (`EAF2` `88.2%`, `COBLL1` `86.5%`, `PLPP5` `83.8%`, `P2RX5` `77.5%`, `STAP1`
-    `77.5%`, `BLNK` `76.5%`).
-  - **Bulk-masked lineage DE (`n=20`, bulk `padj >= 0.10`)**: median composition share
-    **`31.8%`**, `13/20` (`65.0%`) opposing signs, `5/20` (`25.0%`) reaching `activity_fdr < 0.05`
-    (`CD82`, `KLF9`, `SRGN`, `LGALS9`, `NKG7`).
-  - **Concordant DE (`n=20` top)**: median composition share **`2.7%`**, `20/20` (`100%`)
-    reaching `activity_fdr < 0.05` (`IFI44L` `0.15%`, `MX1` `0.63%`, `IFIT3` `1.07%`).
+Parametric per-lineage `dreamlet` and `PyDESeq2` achieve higher single-gene DE power (100.0%
+versus 61.3%–68.7% for 199-draw per-gene wild bootstrap across 240 simultaneous genes, while
+`braidlet` reaches 100.0% at the gene-signature level), and `crumblr` matches 100.0% DA power
+in 0.02 s; however, `braidlet` is the only framework that jointly decomposes donor-level
+opposing compositional and transcriptional shifts in a single model.
 
-## 3. Backed HDF5 `scran` vs `library` Scaling (`500k` & `1.25M` OneK1K)
+### Track 3: Real Stephenson 2021 COVID-19 synthesis (Python & R/Bioconductor)
 
-Generated by `scripts/13_bench-backed-scran.py` on `500,000` and `1,246,749` OneK1K PBMCs ×
-`35,528` genes (`981` donors, `28` subtypes, `6` unsupervised programmes, `2,000` screened
-genes, `backed="r"`, `OMP_NUM_THREADS=1`, isolated child processes):
+Evaluated on 52,370 baseline cells across 113 donors (`~Site + sex + Status`) using
+`benchmarks/02_head_to_head_competitors.py` (Python: `PyDESeq2`, `pertpy` `Milo`) and
+`benchmarks/04_run_r_benchmarks.py` + `benchmarks/04_r_competitors.R` (R 4.5.1, `SerialParam()`,
+single-threaded BLAS, `seed = 0`: `dreamlet 1.8.0` {cite:p}`Hoffman2026dreamlet`, `crumblr
+1.2.0` {cite:p}`Hoffman2026crumblr`, `lemur 1.11.1` {cite:p}`AhlmannEltze2025`):
+
+- **Runtimes and memory**: `braidlet` v1.0.0 backed curated (6 $\to$ 42, 5 signatures: 46.1 s,
+  **1.48 GiB** RSS; unsupervised 6-programme 6 $\to$ 42: 107.2 s fit, 3.73 GiB; Track 3 Python
+  run: 103.4 s) vs `crumblr` (0.045 s on 6 lineages, 0.072 s on 42 subtypes, 0.70 GiB RSS),
+  `dreamlet` (38.6 s / 2.55 GiB on 6 lineages; 61.3 s / 2.99 GiB on 42 subtypes), `lemur`
+  (162.4 s fit / **12.94 GiB** peak RSS on top 3,000 HVGs), 6-lineage `PyDESeq2` (190.6 s; bulk
+  56.6 s), and `pertpy` `Milo` (483.6 s, 1,199 neighborhoods, 321 significant).
+- **`crumblr` 1.2.0 vs `braidlet` composition (`m.bridge(da=...)`, 6/6 and 42/42 matched)**:
+  - Across 6 coarse lineages: Pearson $r = 0.914$ ($p = 0.011$), Spearman $\rho = 0.714$, 100%
+    (2/2) sign agreement on significant lineages (`B_lineage`, `Unconv_T`).
+  - Across 42 fine subtypes using an identical flat 42-way CLR estimand: Pearson **$r = 0.954$**
+    ($p = 1.32 \times 10^{-22}$), Spearman **$\rho = 0.950$**, 95.2% (40/42) overall sign
+    agreement, 100% (25/25) sign agreement on significant subtypes, and 100% (14/14) of
+    `braidlet` FDR $< 0.05$ calls replicated by `crumblr` (Jaccard 0.560).
+  - Under `braidlet`'s hierarchical 6 $\to$ 42 within-parent sibling CLR, correlation is
+    $r = 0.819$ ($p = 3.40 \times 10^{-11}$, 83.3% sign agreement), reflecting the distinct
+    estimand: `B_naive` rises globally ($+0.277$ flat CLR) while declining *within B cells*
+    ($-0.523$ sibling CLR) relative to expanding `Plasmablast` ($+1.050$) and `Plasma_cell_IgG`
+    ($+1.243$).
+  - `crumblr`'s fixed `pseudocount = 0.5` compresses sparse logFCs (OLS slope 0.664) and calls
+    5-cell `CD4.Th2` and 13-cell `ILC2` significant at $\text{FDR} \le 0.01$, whereas `braidlet`
+    propagates multinomial uncertainty ($\text{FDR} = 0.22$ and $0.11$).
+- **`dreamlet` 1.8.0 vs `braidlet` & `PyDESeq2` (`m.bridge(de=...)`)**:
+  - Across 6 lineages (28,338 tests, 5,674 global FDR $< 0.05$): `m.bridge(de=dreamlet)` matched
+    native `dreamlet` columns with `max_de_overlap_frac = 1.000` (mean 0.649 across 6
+    unsupervised programmes; 1.000 on 4/5 curated signatures) and correlated signed $\log_2\text{FC}$
+    with `braidlet` intrinsic expression shift at $r = 0.624$ ($p = 1.36 \times 10^{-4}$).
+  - **Independent replication of `PyDESeq2` discordance gene sets**: `dreamlet` replicated
+    **20/20** (100%, $r = 0.991$) concordant genes and **20/20** (100%, $r = 0.910$) bulk-masked
+    lineage DE genes in the exact same top lineage. Among the 14 bulk-only `PyDESeq2` genes
+    (median `braidlet` compositional share 50.6%), **11/14 (78.6%)** remained zero-lineage DE
+    in `dreamlet`, including **6/6 (100%)** B-cell compositional markers (`EAF2` 88.2%,
+    `COBLL1` 86.5%, `PLPP5` 83.8%, `P2RX5` 77.5%, `STAP1` 77.5%, `BLNK` 76.5%); of the 3 genes
+    `dreamlet` rescued (`MRPL12`, `TAF4B`, `KLRG1`), `braidlet` had already flagged `MRPL12`
+    (intrinsic $\text{FDR} = 0.025$) and `TAF4B` (intrinsic $\text{FDR} = 0.0072$) as true
+    cell-intrinsic shifts.
+  - **Fine-subtype retention (42 subtypes)**: Only 30/42 subtypes passed `processAssays`
+    (`min.cells = 5, min.samples = 4`) and **27/42 (64.3%)** produced a `StatusCovid`
+    coefficient (15/42 = 35.7% dropped, including `Plasmablast`, `Plasma_cell_IgG`, and
+    `C1_CD16_mono`), retaining 1,602/2,973 (53.9%) non-zero donor-subtype entries and
+    49,058/52,370 (93.7%) cells (6.3% cells dropped), versus `braidlet`'s **100.0%** donor and
+    cell retention.
+- **`LEMUR` 1.11.1 vs `braidlet` (`m.bridge(lemur=...)`)**:
+  - Fitted on 3,000 HVGs ($n_{\text{embedding}} = 15$; `align_harmony()` errored under CRAN
+    `harmony 2.0.5` `Argument max.iter is unhandled`, so standard `lemur` without Harmony was
+    run), using **12.94 GiB** peak RSS (8.7$\times$ higher than `braidlet` backed curated).
+  - Identified 881/3,000 DE neighborhoods (212 localized difference-in-differences); 679/881
+    (77.1%) spanned cross-lineage `"Mixed"` neighborhoods (median 22,426 cells = 42.8% of PBMCs,
+    median lineage purity 43.8%), recovering 18/18 concordant HVGs but only **3/18 (16.7%)**
+    bulk-masked lineage-DE HVGs. `adapt_lemur` matched R barcode purity 100%, and simultaneous
+    `m.bridge(de=dreamlet, da=crumblr, lemur=lemur)` executed end-to-end.
+- **Python `PyDESeq2` & `pertpy` `Milo` bridge**: `PyDESeq2` max programme top-gene overlap =
+  100% (6 programmes spanning 2.0%–12.0% of per-lineage DE genes); `Milo` median `logFC` vs
+  `braidlet` coarse CLR correlated at $r = 0.543$ ($p = 0.266$), agreeing on `B_lineage`
+  ($+0.69$/$+0.42$) and `Unconv_T` ($-0.61$/$-0.41$) while `Milo` detected sub-lineage `Myeloid`
+  expansion ($+1.11$, 49.6% significant neighborhoods) averaged out in coarse lineage CLR
+  ($-0.08$).
+
+## 3. Disk-Backed HDF5 `scran` vs `library` Scaling (500k & 1.25M OneK1K)
+
+Generated by `scripts/13_bench-backed-scran.py` on 500,000 and 1,246,749 OneK1K PBMCs $\times$
+35,528 genes (981 donors, 28 subtypes, 6 unsupervised programmes, 2,000 screened genes,
+`backed="r"`, `OMP_NUM_THREADS=1`, isolated child processes):
 
 | Tier (`backed="r"`) | Mode | Fit + Variance Wall-Clock | Peak RSS | Max Tier $V_{\text{obs}}$ Diff | Screened Gene Overlap | Matched Programme Cosines (Median / All 6) |
 |---|---|---:|---:|---:|---:|---|
-| **`500,000` cells** | `size_factors="scran"` | `949.0 s` (`940.4` + `8.6 s`) | **`6.90 GiB`** | `8.88e-16` | `1,881 / 2,000` (`94.1%`) | **`0.9818`** (`0.998, 0.994, 0.984, 0.980, 0.975, 0.817`) |
-| **`500,000` cells** | `size_factors="library"` | `591.8 s` (`581.7` + `10.1 s`) | **`7.00 GiB`** | `6.66e-16` | — | — |
-| **`1,246,749` cells** | `size_factors="scran"` | `2,094.2 s` (`2,083.7` + `10.5 s`) | **`7.04 GiB`** | `1.11e-15` | `1,910 / 2,000` (`95.5%`) | **`0.9790`** (`0.987, 0.984, 0.983, 0.975, 0.829, 0.782`) |
-| **`1,246,749` cells** | `size_factors="library"` | `1,132.5 s` (`1,119.4` + `13.1 s`) | **`7.16 GiB`** | `1.78e-15` | — | — |
+| **500,000 cells** | `size_factors="scran"` | 949.0 s (940.4 + 8.6 s) | **6.90 GiB** | $8.88 \times 10^{-16}$ | 1,881 / 2,000 (94.1%) | **0.9818** (0.998, 0.994, 0.984, 0.980, 0.975, 0.817) |
+| **500,000 cells** | `size_factors="library"` | 591.8 s (581.7 + 10.1 s) | **7.00 GiB** | $6.66 \times 10^{-16}$ | — | — |
+| **1,246,749 cells** | `size_factors="scran"` | 2,094.2 s (2,083.7 + 10.5 s) | **7.04 GiB** | $1.11 \times 10^{-15}$ | 1,910 / 2,000 (95.5%) | **0.9790** (0.987, 0.984, 0.983, 0.975, 0.829, 0.782) |
+| **1,246,749 cells** | `size_factors="library"` | 1,132.5 s (1,119.4 + 13.1 s) | **7.16 GiB** | $1.78 \times 10^{-15}$ | — | — |
 
-Relative to v0.9.0 at `500,000` cells (`2,342.8 s` / `47.73 GiB` for `scran`; `2,126.6 s` /
-`47.68 GiB` for `library`), v1.0.0 runs **`2.5×–3.6×` faster** at **`6.8×–6.9×` lower RAM**,
-and scaling `2.5×` in cell count from `500,000` to `1,246,749` cells adds only **`+0.14 GiB`**
-peak RSS (`6.90` $\to$ `7.04 GiB`), confirming flat $O(1)$ streaming memory for full
-unsupervised `scran` programme discovery at million-cell scale.
+Relative to v0.9.0 at 500,000 cells (2,342.8 s / 47.73 GiB for `scran`; 2,126.6 s / 47.68 GiB
+for `library`), v1.0.0 runs **2.5$\times$–3.6$\times$ faster** at **6.8$\times$–6.9$\times$
+lower RAM**, and scaling 2.5$\times$ in cell count from 500,000 to 1,246,749 cells adds only
+**$+0.14$ GiB** peak RSS (6.90 $\to$ 7.04 GiB), confirming near-constant streaming memory for
+full unsupervised `scran` programme discovery at million-cell scale.
 
 ## 4. Historical `v0.9.0` Baseline Archive
 
-The frozen pre-unification v0.9.0 benchmark suite (flat EB shrinkage without Tree-BHDM,
-`bl.coexpression`, and pre-streaming `DonorMoments`) is preserved on git tag `v0.9.0`
-(`1500e78`) for reproducibility against v1.0.0's `19.8×–25.2×` curated-stream (`6.1×–14.4×`
-full-suite) RAM reductions and exact multi-tier conservation.
+The frozen pre-unification v0.9.0 benchmark suite (flat empirical Bayes shrinkage without
+multi-tier mixed modeling, `bl.coexpression`, and pre-streaming `DonorMoments`) is preserved on
+git tag `v0.9.0` (`1500e78`) for reproducibility against v1.0.0's 19.8$\times$–25.2$\times$
+curated-stream (6.1$\times$–14.4$\times$ full-suite) RAM reductions and exact multi-tier
+variance conservation.

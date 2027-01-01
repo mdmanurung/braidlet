@@ -48,6 +48,7 @@ from plotnine import (
 )
 
 BLUE = "#0072B2"
+SKY = "#56B4E9"
 ORANGE = "#E69F00"
 GREEN = "#009E73"
 VERMILION = "#D55E00"
@@ -58,16 +59,18 @@ def _house_theme() -> theme:
     return theme_classic(base_size=8) + theme(
         axis_title=element_text(size=8),
         axis_text=element_text(size=7, colour="black"),
-        plot_title=element_text(size=8.5, face="bold"),
+        plot_title=element_text(size=8.2, face="bold"),
         legend_title=element_text(size=7.5),
-        legend_text=element_text(size=7),
+        legend_text=element_text(size=6.8),
         legend_position="bottom",
         axis_line=element_line(colour="black", size=0.6),
         strip_background=element_blank(),
     )
 
 
-def _compose(plots: list[tuple[str, object]], out_stem: Path, src_df: pd.DataFrame) -> None:
+def _compose(
+    plots: list[tuple[str | None, object]], out_stem: Path, src_df: pd.DataFrame
+) -> None:
     out_stem.parent.mkdir(parents=True, exist_ok=True)
     n = len(plots)
     fig, axes = plt.subplots(1, n, figsize=(183 / 25.4, 80 / 25.4), dpi=300)
@@ -83,9 +86,16 @@ def _compose(plots: list[tuple[str, object]], out_stem: Path, src_df: pd.DataFra
         plt.close(p_fig)
         ax.imshow(buf)
         ax.axis("off")
-        ax.text(
-            0.01, 0.99, letter, transform=ax.transAxes, fontsize=10, fontweight="bold", va="top"
-        )
+        if letter:
+            ax.text(
+                0.01,
+                0.99,
+                letter,
+                transform=ax.transAxes,
+                fontsize=10,
+                fontweight="bold",
+                va="top",
+            )
     fig.tight_layout(pad=0.3)
     fig.savefig(f"{out_stem}.pdf", bbox_inches="tight")
     fig.savefig(f"{out_stem}.png", dpi=300, bbox_inches="tight")
@@ -97,7 +107,7 @@ def main() -> None:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("runs/v1_multi_atlas_figures")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Peak RSS & walltime scaling comparison: v0.9.0 vs v1.0.0 across 4 PBMC atlases
+    # 1. Peak RSS scaling comparison: v0.9.0 full suite vs v1.0.0 full suite & curated stream
     v09_rss = {
         "Indonesia (433k)": 50.0,
         "Perez SLE (1.25M)": 31.2,
@@ -110,37 +120,67 @@ def main() -> None:
         "OneK1K (1.25M)": Path("runs/v1_onek1k_2022/summary.json"),
         "Stephenson (57k)": Path("runs/v1_proof_figures/tables/meta_summary.json"),
     }
+    r1_path = Path("runs/v1_validation/r1_null/r1_and_null_summary.json")
+    steph_stream_rss = (
+        float(json.loads(r1_path.read_text())["peak_rss_gib"]) if r1_path.exists() else 0.508
+    )
     rss_rows = []
     for atlas, p in v1_paths.items():
         if not p.exists():
             continue
         meta = json.loads(p.read_text())
-        rss_rows.append({"atlas": atlas, "version": "v0.9.0", "peak_rss_gib": v09_rss[atlas]})
+        rss_rows.append(
+            {"atlas": atlas, "version": "v0.9.0 (full suite)", "peak_rss_gib": v09_rss[atlas]}
+        )
         rss_rows.append(
             {
                 "atlas": atlas,
-                "version": "v1.0.0 (Tree-BHDM)",
-                "peak_rss_gib": float(
-                    meta.get("rss_after_curated_stream_gib", meta["peak_rss_gib"])
-                ),
+                "version": "v1.0.0 (full suite)",
+                "peak_rss_gib": float(meta["peak_rss_gib"]),
             }
+        )
+        cur_rss = float(
+            meta.get(
+                "rss_after_curated_stream_gib",
+                steph_stream_rss if "Stephenson" in atlas else meta["peak_rss_gib"],
+            )
+        )
+        rss_rows.append(
+            {"atlas": atlas, "version": "v1.0.0 (curated stream)", "peak_rss_gib": cur_rss}
         )
     df_rss = pd.DataFrame(rss_rows)
     p_m1a = (
         ggplot(df_rss, aes(x="atlas", y="peak_rss_gib", fill="version"))
-        + geom_col(position=position_dodge(width=0.72), width=0.62)
+        + geom_col(position=position_dodge(width=0.78), width=0.68)
         + coord_flip()
-        + scale_fill_manual(values={"v0.9.0": GREY, "v1.0.0 (Tree-BHDM)": BLUE})
-        + labs(title="Peak RSS across 2.99M PBMCs", x="", y="Peak RSS (GiB)", fill="")
+        + scale_fill_manual(
+            values={
+                "v0.9.0 (full suite)": GREY,
+                "v1.0.0 (full suite)": BLUE,
+                "v1.0.0 (curated stream)": SKY,
+            }
+        )
+        + labs(title="Peak RAM across 2.99M PBMCs", x="", y="Peak RSS (GiB)", fill="")
         + _house_theme()
     )
 
-    # Panel b: OneK1K 75-pool REML batch_mode='adjust' variance ratio
+    # Panel b: OneK1K 75-pool adjustment: share of total inter-donor variance removed
     ok_path = v1_paths["OneK1K (1.25M)"]
     ok_sum = json.loads(ok_path.read_text()) if ok_path.exists() else {}
     pool_map = ok_sum.get("pool_adj_v_obs_ratio", {})
+    pretty_ok = {
+        "Naive_T": "Naive T",
+        "Cytotoxic_Senescent": "Cytotoxic / senescent",
+        "Myeloid_Inflammaging": "Myeloid inflammaging",
+        "ISG_IFN": "Type I IFN",
+        "B_Naive": "Naive B",
+        "Plasmablast": "Plasmablast",
+    }
     df_pool = pd.DataFrame(
-        [{"feature": k, "pct_removed": 100.0 * (1.0 - float(v))} for k, v in pool_map.items()]
+        [
+            {"feature": pretty_ok.get(k, k), "pct_removed": 100.0 * (1.0 - float(v))}
+            for k, v in pool_map.items()
+        ]
     )
     if df_pool.empty:
         df_pool = pd.DataFrame([{"feature": "None", "pct_removed": 0.0}])
@@ -149,9 +189,9 @@ def main() -> None:
         + geom_col(fill=GREEN, width=0.6)
         + coord_flip()
         + labs(
-            title="OneK1K 75-pool REML variance removed",
+            title="OneK1K 75-pool adjustment: variance removed",
             x="",
-            y="Between-pool variance removed (%)",
+            y="Total inter-donor variance removed (%)",
         )
         + _house_theme()
     )
@@ -161,53 +201,60 @@ def main() -> None:
         pd.concat([df_rss.assign(panel="a"), df_pool.assign(panel="b")], ignore_index=True),
     )
 
-    # 2. Cross-atlas exact branch telescoping highlights (intrinsic vs turnover)
+    # 2. Cross-atlas hierarchical lineage decomposition highlights
     tele_rows = []
     specs = [
         (
-            "Stephenson COVID: CD8_T Cytotoxic",
+            "Stephenson COVID-19: CD8+ T cytotoxic",
             Path("runs/v1_proof_figures/tables/fig1_covid_telescoping.csv"),
             None,
             "CD8_T",
             "Cytotoxic",
         ),
         (
-            "Stephenson COVID: NK Cytotoxic",
+            "Stephenson COVID-19: NK cytotoxic",
             Path("runs/v1_proof_figures/tables/fig1_covid_telescoping.csv"),
             None,
             "NK",
             "Cytotoxic",
         ),
         (
-            "Stephenson COVID: Myeloid Alarmin",
+            "Stephenson COVID-19: Myeloid alarmin",
             Path("runs/v1_proof_figures/tables/fig1_covid_telescoping.csv"),
             None,
             "Myeloid",
             "Myeloid_Alarmin",
         ),
         (
-            "OneK1K Aging: CD8_T Cytotoxic",
+            "OneK1K Aging: CD8+ T cytotoxic",
             Path("runs/v1_onek1k_2022/aging_curated_telescoping.csv"),
             None,
             "CD8_T",
             "Cytotoxic_Senescent",
         ),
         (
-            "OneK1K Aging: NK Cytotoxic",
+            "OneK1K Aging: NK cytotoxic",
             Path("runs/v1_onek1k_2022/aging_curated_telescoping.csv"),
             None,
             "coarse_lineage::NK",
             "Cytotoxic_Senescent",
         ),
         (
-            "Perez SLE: T8 CytoT_GZMH",
+            "Perez SLE (n = 267): CD8+ T GZMH+",
             Path("runs/v1_perez_sle_2022/curated_telescoping.csv"),
             "sle_vs_normal_ctcov267",
             "coarse::T8",
             "CytoT_GZMH",
         ),
         (
-            "Indonesia Highland: CD8_T Cytotoxic",
+            "Perez SLE (n = 267): NK GZMH+",
+            Path("runs/v1_perez_sle_2022/curated_telescoping.csv"),
+            "sle_vs_normal_ctcov267",
+            "coarse::NK",
+            "CytoT_GZMH",
+        ),
+        (
+            "Indonesia Highland: CD8+ T cytotoxic",
             Path("runs/v1_indonesia_2026/curated_telescoping.csv"),
             "papuan_highland_vs_lowland",
             "CD8_T",
@@ -225,8 +272,12 @@ def main() -> None:
             continue
         row = sub.iloc[0]
         turn_sh = float(row["turnover_abs_share"])
-        tele_rows.append({"label": label, "component": "Sub-lineage turnover", "share": turn_sh})
-        tele_rows.append({"label": label, "component": "Child intrinsic", "share": 1.0 - turn_sh})
+        tele_rows.append(
+            {"label": label, "component": "Fine-subtype composition", "share": turn_sh}
+        )
+        tele_rows.append(
+            {"label": label, "component": "Within-subtype expression", "share": 1.0 - turn_sh}
+        )
 
     df_tele = pd.DataFrame(tele_rows)
     if not df_tele.empty:
@@ -235,16 +286,18 @@ def main() -> None:
             + geom_col(width=0.65)
             + geom_hline(yintercept=0.5, linetype="dashed", colour=GREY)
             + coord_flip()
-            + scale_fill_manual(values={"Sub-lineage turnover": BLUE, "Child intrinsic": ORANGE})
+            + scale_fill_manual(
+                values={"Fine-subtype composition": BLUE, "Within-subtype expression": ORANGE}
+            )
             + labs(
-                title="Exact cross-atlas branch telescoping (closure < 1e-15)",
+                title="Cross-atlas hierarchical lineage decomposition (closure < 1e-15)",
                 x="",
-                y="Absolute share of parent shift",
+                y="Share of broad-lineage shift",
                 fill="",
             )
             + _house_theme()
         )
-        _compose([("a", p_m2)], out_dir / "figM2_v1_cross_atlas_telescoping", df_tele)
+        _compose([(None, p_m2)], out_dir / "figM2_v1_cross_atlas_telescoping", df_tele)
     print(f"[DONE] Rendered v1.0.0 multi-atlas figures -> {out_dir}")
 
 

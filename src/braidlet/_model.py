@@ -330,6 +330,8 @@ def fit_tln_node(
             converged=True,
             n_iter=0,
             col_scale=col_scale,
+            h_obs=np.eye(p_dim * d, dtype=np.float64),
+            donor_scores=np.zeros((s_n, p_dim * d), dtype=np.float64),
         )
 
     # Initialise from smoothed empirical ILR coordinates or warm_start.

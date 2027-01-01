@@ -693,7 +693,7 @@ def annotation_audit(
         exp_shift, exp_p = _donor_clustered_test(conf_s, ok_v, x_exp, donor_by_s)
         marg_shift, marg_p = _donor_clustered_test(marg_s, ok_v, x_exp, donor_by_s)
         b_rng, b_r2, b_p = _batch_omnibus_test(
-            conf_s, n_sv >= 1, batch_s, x_base_for_batch, donor_by_s
+            conf_s, ok_v, batch_s, x_base_for_batch, donor_by_s
         )
         node_rows.append(
             {
@@ -742,7 +742,7 @@ def annotation_audit(
                 )
             d_bleed, p_bleed = _donor_clustered_test(m_s_jk, ok_j, x_exp, donor_by_s)
             _, _, p_batch_b = _batch_omnibus_test(
-                m_s_jk, n_sj >= 1, batch_s, x_base_for_batch, donor_by_s
+                m_s_jk, ok_j, batch_s, x_base_for_batch, donor_by_s
             )
             static_bound = float("nan")
             diff_bound = float("nan")

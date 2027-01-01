@@ -534,7 +534,7 @@ def render_contrasts_telescoping(out_path: Path) -> None:
     ax.text(
         0.5,
         0.955,
-        "Zero-Leakage Contrasts, Adaptive Frontier F + P::other, and Bottom-Up Telescoping",
+        "Zero-Leakage Contrasts, Residual Pooling, and Hierarchical Lineage Decomposition",
         ha="center",
         va="center",
         fontsize=9.2,
@@ -610,19 +610,19 @@ def render_contrasts_telescoping(out_path: Path) -> None:
 
     # Right Bottom: Exact Bottom-Up Cascading Telescoping
     _box(ax, 0.52, 0.12, 0.46, 0.38, fc=BG_AMBER, ec=COL_ACT, lw=1.1)
-    _pill(ax, 0.75, 0.47, 0.38, 0.045, "3. EXACT BOTTOM-UP TELESCOPING", fc="#C48200")
+    _pill(ax, 0.75, 0.47, 0.42, 0.045, "3. HIERARCHICAL LINEAGE DECOMPOSITION", fc="#C48200")
     ax.text(
         0.75,
         0.285,
-        "Binary: $\\Delta\\mu_P = \\sum_{c} \\bar{w}_{c|P}\\Delta\\mu_c$ (intrinsic) $+ "
-        "\\sum_{c} \\Delta w_{c|P}\\bar{\\mu}_c$ (turnover)  [closure $< 10^{-15}$]\n"
+        "Binary: $\\Delta\\mu_P = \\sum_{c} \\bar{w}_{c|P}\\Delta\\mu_c$ (within-subtype) $+ "
+        "\\sum_{c} \\Delta w_{c|P}\\bar{\\mu}_c$ (fine-subtype)  [closure $< 10^{-15}$]\n"
         "Continuous: exact quotient rule $w'_{c|P} = (q'_c - w_{0,c} q'_P) / q_{0,P}$\n\n"
         "Stephenson 2021 COVID-19 (6 -> 42 subtypes, F=31):\n"
-        "  CD8_T Cytotoxic: 90.8% turnover  |  NK Cytotoxic: 95.6% intrinsic\n"
-        "  Myeloid Alarmin (rescued): 65.7% intrinsic + 34.3% turnover",
+        "  CD8+ T Cytotoxic: 90.8% fine-subtype  |  NK Cytotoxic: 95.6% within-subtype\n"
+        "  Myeloid Alarmin (residual pool): 65.7% within-subtype + 34.3% fine-subtype",
         ha="center",
         va="center",
-        fontsize=5.65,
+        fontsize=5.55,
         color=COL_DARK,
         linespacing=1.55,
     )
@@ -661,7 +661,7 @@ def render_audit_and_bridges(out_path: Path) -> None:
         0.5,
         0.914,
         "Hard-tree estimators stay completely unperturbed; diagnostic audits stream at "
-        "<29 MiB on 1.25M cells and link directly to external tools",
+        "0.2 MiB RSS delta on 1.25M cells and link directly to external tools",
         ha="center",
         va="center",
         fontsize=6.2,
@@ -708,7 +708,7 @@ def render_audit_and_bridges(out_path: Path) -> None:
         "   + worst-case leakage bound $M_{jk}|\\hat\\mu_k - \\hat\\mu_j|$\n"
         "4. Within-leaf margin-activity slope $\\mathrm{Cov}(y_{ir}, u_i)/\\mathrm{Var}(u_i)$\n"
         "-> Advisory frontier F_qc & telescoping_qc_status\n"
-        "   (F2 verified: 100% bleed sens., 0% discrete FPR, 4.9s/1.25M)",
+        "   (F2/F3 verified: 100% bleed sens., 0% discrete FPR, 11.5s / 0.2 MiB at 1.25M)",
         ha="center",
         va="center",
         fontsize=5.65,
