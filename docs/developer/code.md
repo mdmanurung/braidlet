@@ -2,26 +2,26 @@
 
 ## Architecture overview
 
-`braidlet` v1.0.0 is structured around a frozen **6-symbol** top-level public API
+`braidlet` v1.0.0 exposes a frozen **6-symbol** top-level public API
 (`src/braidlet/__init__.py`: `fit`, `Braidlet`, `DonorProgrammes`, `simulate`, `pl`, `tl`)
-using lazy `__getattr__` exports so `import braidlet` stays fast and never eagerly loads
+via lazy `__getattr__` loading, so `import braidlet` executes rapidly without importing
 `numpy`, `anndata`, or `matplotlib`:
 
 | Module | Responsibility |
 |---|---|
-| `src/braidlet/__init__.py` | Lazy 6-export top-level public surface (`fit`, `Braidlet`, `DonorProgrammes`, `simulate`, `pl`, `tl`). |
-| `src/braidlet/api.py` | User entry point `bl.fit()` and unified `Braidlet` model handle (`.variance`, `.contrast`, `.telescoping`, `.annotation_audit`, `.bridge`, `.save`/`.load`). |
-| `src/braidlet/_stream.py` | `CellTypeTree` (1–5+ tier messy ontology validator), `SufficientStats`, single-pass Chan online streaming (`stream_from_anndata`, `stream_from_scores`), and `manifest.json` offline persistence. |
-| `src/braidlet/_model.py` | Unified Tree-BHDM engine: node-wise TLN Laplace-EM, Global+Branch+Leaf Matrix Tree-BP, exogenous Level-1 NNLS, Law-of-Total-Variance `(1\|batch)` BLUP, exact $L \times L$ tier-invariant variance partitioning, adaptive `P::other` frontier contrasts with Louis observed-information EM wild-cluster bootstrap, and bottom-up branch telescoping. |
-| `src/braidlet/_gls.py` | Minimal OLS/WLS and Woodbury 1-RE `(1\|donor)` GLS solvers with Satterthwaite df and NaN-safe exposure resolution. |
-| `src/braidlet/_audit.py` | Non-destructive 4-mode `16k`-row chunked `annotation_audit()` (`probs_obsm`, `conf_obs`, `tier_probs_obsm`, zero-diagonal `connectivities_obsp`) and `annotate_telescoping_qc()`. |
-| `src/braidlet/_bridge.py` | Auto-adapting ecosystem `bridge()` schemas for `PyDESeq2`/`DESeq2`, `dreamlet`, `edgeR`, `scanpy`, `crumblr`, `scCODA`, `propeller`, `Milo`, `miloDE`, and `LEMUR`. |
-| `src/braidlet/_core.py` | Count validation, backed HDF5 streaming utilities, BH FDR, and shared numeric helpers. |
-| `src/braidlet/donor.py` | `scran` / library size factors, donor moments, gene screening, cross-fitted varimax PCA (`DonorProgrammes`), technical QC, and GMT scoring. |
+| `src/braidlet/__init__.py` | Lazy 6-symbol top-level public interface (`fit`, `Braidlet`, `DonorProgrammes`, `simulate`, `pl`, `tl`). |
+| `src/braidlet/api.py` | User entry point `bl.fit()` and unified `Braidlet` model container (`.variance`, `.contrast`, `.telescoping`, `.annotation_audit`, `.bridge`, `.save`/`.load`). |
+| `src/braidlet/_stream.py` | `CellTypeTree` (multi-tier ontology validator supporting 1–5+ levels with irregular hierarchies), `SufficientStats`, single-pass Chan online streaming (`stream_from_anndata`, `stream_from_scores`), and offline `manifest.json` persistence. |
+| `src/braidlet/_model.py` | Unified cell-level hierarchical mixed model engine: node-wise tree-structured logistic-normal (TLN) Laplace expectation–maximization (EM), three-level Gaussian expression mixed model (Tree-BP; global, branch, and leaf levels), exogenous cell-level non-negative least squares (NNLS) variance estimation, `(1\|batch)` posterior random-effects batch adjustment (BLUP) under the law of total variance, exact $L \times L$ tier-invariant variance partitioning, adaptive contrasts pooling rare subtypes into a residual lineage category (`P::other`) with a Louis observed-information EM wild-cluster bootstrap, and bottom-up hierarchical lineage decomposition. |
+| `src/braidlet/_gls.py` | Minimal ordinary and weighted least-squares (OLS/WLS) solvers and a Woodbury single-random-effect `(1\|donor)` generalized least-squares (GLS) solver with Satterthwaite degrees of freedom and `NaN`-safe exposure handling. |
+| `src/braidlet/_audit.py` | Non-destructive, four-mode `annotation_audit()` processed in `16k`-row chunks (`probs_obsm`, `conf_obs`, `tier_probs_obsm`, and zero-diagonal `connectivities_obsp`) and `annotate_telescoping_qc()`. |
+| `src/braidlet/_bridge.py` | Automatic schema adapters for `bridge()` supporting external outputs from `PyDESeq2`/`DESeq2`, `dreamlet`, `edgeR`, `scanpy`, `crumblr`, `scCODA`, `propeller`, `Milo`, `miloDE`, and `LEMUR`. |
+| `src/braidlet/_core.py` | Count validation, backed HDF5 streaming utilities, Benjamini–Hochberg false discovery rate (FDR) control, and shared numerical utilities. |
+| `src/braidlet/donor.py` | Pooled `scran` and library-size normalization factors, donor-level moments, gene screening, cross-fitted varimax principal component analysis (`DonorProgrammes`), technical quality control, and Gene Matrix Transposed (GMT) gene-set scoring. |
 | `src/braidlet/simulation.py` | Synthetic single-cell count and score simulators (`two_group`, `hierarchical`, `simpson`, `paired`, `continuous`). |
-| `src/braidlet/pl.py` | 6 headless Okabe-Ito matplotlib figures (`variance`, `telescoping`, `pairing`, `contrast`, `celltypes`, `bridge`) + `source_data/*.csv` export (optional `[plot]` extra). |
-| `src/braidlet/tl.py` | Power-user / developer subpackage exposing tree, streaming, audit, discovery, and bridge primitives. |
-| `src/braidlet/cli.py` | Zero-numpy-at-import CLI (`braidlet fit`, `braidlet demo`). |
+| `src/braidlet/pl.py` | Six headless Okabe–Ito `matplotlib` figures (`variance`, `telescoping`, `pairing`, `contrast`, `celltypes`, `bridge`) with `source_data/*.csv` export (optional `[plot]` dependency group). |
+| `src/braidlet/tl.py` | Low-level developer subpackage exposing ontology, streaming, annotation-audit, program-discovery, and external-bridge functions. |
+| `src/braidlet/cli.py` | Command-line interface (`braidlet fit`, `braidlet demo`) that avoids importing `numpy` at startup. |
 
 ## Setting up a development environment
 
@@ -35,8 +35,8 @@ pip install -e ".[dev,docs]"
 
 ## Running checks locally
 
-All pull requests must pass linting, formatting, full tests, lazy-import checks, no-matplotlib
-core checks, and strict Sphinx documentation builds:
+All pull requests must pass linting, formatting, the full test suite, lazy-import verification,
+core tests without `matplotlib`, and strict Sphinx documentation builds:
 
 ```bash
 ruff check src tests
@@ -49,6 +49,6 @@ sphinx-build -W --keep-going -b html docs docs/_build/html
 
 ## Writing NumPy docstrings
 
-Public functions and classes use NumPy docstring format (`Parameters`, `Returns`, `Attributes`,
-`Notes`, `Examples`) so `sphinx.ext.napoleon` and `sphinx_autodoc_typehints` render clean API
-reference pages automatically.
+Public functions and classes use the NumPy docstring convention (`Parameters`, `Returns`,
+`Attributes`, `Notes`, `Examples`) so `sphinx.ext.napoleon` and `sphinx_autodoc_typehints`
+render API reference pages automatically.

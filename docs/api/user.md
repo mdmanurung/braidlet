@@ -12,7 +12,7 @@ import braidlet as bl
 
 ## Core entry points
 
-`braidlet` v1.0 exposes 6 top-level exports: {func}`~braidlet.fit`, {class}`~braidlet.Braidlet`,
+`braidlet` v1.0 exposes 6 top-level symbols: {func}`~braidlet.fit`, {class}`~braidlet.Braidlet`,
 {class}`~braidlet.DonorProgrammes`, {func}`~braidlet.simulate`, `braidlet.pl`, and
 `braidlet.tl`.
 
@@ -27,6 +27,9 @@ import braidlet as bl
 
 ## Model containers
 
+Fitted cell-level hierarchical mixed models are stored in {class}`~braidlet.Braidlet`, and
+cross-fitted donor gene programs are stored in {class}`~braidlet.DonorProgrammes`.
+
 ```{eval-rst}
 .. autosummary::
    :toctree: reference/
@@ -39,10 +42,12 @@ import braidlet as bl
 
 ## Plotting (`bl.pl`)
 
-Six headless matplotlib helpers (requires `pip install 'braidlet[plot]'`) operating directly on
-a {class}`~braidlet.Braidlet` object (or {class}`~braidlet.tl.BridgeResult`). Every helper
-returns a matplotlib `Figure` and optionally writes `.pdf`, `.png`, and source-data `.csv` via
-`save=...`.
+Six headless `matplotlib` plotting functions (available via `pip install 'braidlet[plot]'`)
+operate directly on a {class}`~braidlet.Braidlet` object (or {class}`~braidlet.tl.BridgeResult`)
+to visualize variance partitioning, hierarchical lineage decomposition, donor-level
+abundance–expression coupling, exposure contrasts, cell-type estimates, and concordance with
+external methods. Each function returns a `matplotlib` `Figure` and optionally writes `.pdf`,
+`.png`, and source-data `.csv` files when `save=...` is supplied.
 
 ```{eval-rst}
 .. autosummary::

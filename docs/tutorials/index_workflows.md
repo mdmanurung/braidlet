@@ -1,7 +1,8 @@
 # Workflows
 
-End-to-end executed notebooks covering hierarchical multi-tier ontologies, longitudinal designs,
-non-destructive annotation audits, offline `.save()`/`.load()`, and external tool bridges.
+Executed end-to-end notebooks covering multi-tier cell ontologies, hierarchical lineage
+decomposition, longitudinal study designs, non-destructive annotation audits, offline
+`.save()`/`.load()` persistence, and external tool bridges.
 
 ```{toctree}
 :maxdepth: 1

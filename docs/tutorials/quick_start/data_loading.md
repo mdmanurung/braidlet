@@ -1,7 +1,8 @@
 # Data loading & backed HDF5 streaming
 
-`braidlet` v1.0 streams directly from [AnnData](https://anndata.readthedocs.io/en/stable/)
-objects or `.h5ad` file paths in `backed="r"` mode and immediately detaches the input handle.
+`braidlet` v1.0 streams directly from in-memory
+[AnnData](https://anndata.readthedocs.io/en/stable/) objects or disk-backed (`backed="r"`)
+`.h5ad` files, immediately detaching the input handle once sufficient statistics are extracted.
 
 ## 1. Fitting from in-memory `AnnData` or layers
 
@@ -41,9 +42,9 @@ m = bl.fit(
 
 ## 3. Streaming >1M-cell atlases directly from disk (`backed="r"`)
 
-Pass a file path directly to `bl.fit()` (opens `backed="r"`, streams in chunks at `2.72 GiB`
-curated-stream RSS on `1.25M`-cell OneK1K vs `54.1 GiB` in v0.9.0, and closes the HDF5 file
-automatically):
+Pass a file path directly to `bl.fit()` to open the file in `backed="r"` mode, stream cells in
+bounded chunks, and close the HDF5 handle automatically. On the `1.25M`-cell OneK1K cohort,
+curated gene-set streaming peaks at `2.72 GiB` RSS versus `54.1 GiB` in v0.9.0:
 
 ```python
 m = bl.fit(
@@ -57,7 +58,7 @@ m = bl.fit(
 m.save("onek1k_fit")  # tiny KB/MB offline bundle
 ```
 
-Reload anytime offline without opening the 1.25M-cell HDF5 file:
+Reload the saved model offline without reopening the 1.25M-cell HDF5 file:
 
 ```python
 m = bl.Braidlet.load("onek1k_fit")
@@ -65,7 +66,7 @@ vdf = m.variance(tier="all", batch_mode="adjust")
 con = m.contrast("age", covariates=("pool_number", "sex"))
 ```
 
-From the CLI:
+Run the same workflow from the CLI:
 
 ```bash
 braidlet fit onek1k.h5ad \

@@ -1,6 +1,6 @@
 # Developer (`bl.tl`)
 
-Import low-level primitives via:
+Import low-level streaming, preprocessing, and adapter utilities via:
 
 ```python
 import braidlet as bl
@@ -12,8 +12,10 @@ import braidlet as bl
 
 ## Streaming, ontologies & annotation audits
 
-Single-pass extract-and-detach streaming (`backed="r"` HDF5 ready), strict multi-tier ontology
-trees, and 16k-row chunked 4-mode annotation QC audits (`0.2 MiB` RSS delta at 1.25M cells).
+Single-pass extract-and-detach streaming (supporting read-only backed HDF5 files with
+`backed="r"`), strict multi-tier cell-type ontology trees, and four-mode annotation
+quality-control (QC) audits processed in `16k`-row chunks (`0.2 MiB` resident set size [RSS]
+delta at `1.25M` cells).
 
 ```{eval-rst}
 .. autosummary::
@@ -39,8 +41,9 @@ trees, and 16k-row chunked 4-mode annotation QC audits (`0.2 MiB` RSS delta at 1
 
 ## Stage-1 programme discovery & normalisation
 
-Decoupled upstream cross-fitted donor programme discovery, pooled `scran` / library size
-factors, donor-signal gene screening, species-aware technical gene filters, and GMT scoring.
+Decoupled upstream cross-fitted donor gene-program discovery, pooled `scran` and library-size
+normalization factors, donor-level gene screening, species-aware technical gene filters, and
+Gene Matrix Transposed (GMT) gene-set scoring.
 
 ```{eval-rst}
 .. autosummary::
@@ -68,9 +71,10 @@ factors, donor-signal gene screening, species-aware technical gene filters, and 
 
 ## External tool adapters
 
-Schema normalisers connecting external DE (`PyDESeq2` dicts/MultiIndex, `DESeq2`, `dreamlet`,
-`edgeR`, `scanpy`), DA (`crumblr` unnamed index, `scCODA`, `propeller`), and neighbourhood
-(`Milo`, `miloDE`, `LEMUR`) outputs to {meth}`braidlet.Braidlet.bridge`.
+Schema adapters connecting external differential expression (`PyDESeq2` dictionaries and
+`MultiIndex` tables, `DESeq2`, `dreamlet`, `edgeR`, `scanpy`), differential abundance (`crumblr`
+with unnamed indices, `scCODA`, `propeller`), and neighborhood-level (`Milo`, `miloDE`,
+`LEMUR`) outputs to {meth}`braidlet.Braidlet.bridge`.
 
 ```{eval-rst}
 .. autosummary::

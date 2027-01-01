@@ -1,12 +1,16 @@
 # Statistical Theory
 
-This reference collects the exact finite-sample algebraic identities, noise corrections,
-Empirical-Bayes posterior expectations, WLS/GLS contrast equations, bottom-up telescoping, and
-chunked annotation audit definitions implemented in `braidlet`.
+`braidlet` implements exact finite-sample variance decompositions, sampling-noise corrections,
+empirical Bayes posterior expectations, weighted and generalized least-squares (WLS/GLS)
+contrasts, bottom-up hierarchical lineage decomposition (`m.telescoping()`), and chunked
+annotation audits. This page summarizes the mathematical identities and estimators underlying
+each step.
 
 ## 1. Four-way variance decomposition
 
-For $D$ samples, $K$ disjoint identities, and a cell-level programme score $s_i$:
+For $D$ samples, $K$ disjoint cell types, and a cell-level program score $s_i$, sample $d$ has
+observed cell-type proportions $p_{dk}$, per-cell-type mean scores $\widehat{m}_{dk}$, and
+sample-average (pseudobulk) score $\widehat{Y}_d$:
 
 ```{math}
 :nowrap: true
@@ -18,25 +22,26 @@ For $D$ samples, $K$ disjoint identities, and a cell-level programme score $s_i$
 \end{align}
 ```
 
-With sample weights $\omega_d \ge 0$ summing to $1$ (equal weights $1/D$, or equal-donor
-weights $\omega_s = 1/(U m_u)$ when biological donor $u$ contributes $m_u$ samples in one
-stratum):
+Using sample weights $\omega_d \ge 0$ summing to $1$ (equal sample weights $1/D$, or
+equal-donor weights $\omega_s = 1/(U m_u)$ when biological donor $u$ contributes $m_u$ samples
+to one stratum among $U$ donors), inter-sample variance decomposes into four components:
 
--   $V_{\text{obs}} = \operatorname{Var}_\omega(p_d^\top m_d)$
--   $C = \operatorname{Var}_\omega((p_d - \bar{p})^\top \bar{m})$ (composition)
--   $A = \operatorname{Var}_\omega(\bar{p}^\top (m_d - \bar{m}))$ (activity)
--   $I = \sum_d \omega_d (m_d - \bar{m})^\top S_p (m_d - \bar{m})$ (independent interaction)
--   $V_\times = C + A + I$ (independent pairing variance)
--   $\Delta = V_{\text{obs}} - V_\times$ (signed donor pairing gap)
+-   $V_{\text{obs}} = \operatorname{Var}_\omega(p_d^\top m_d)$ (total observed variance)
+-   $C = \operatorname{Var}_\omega((p_d - \bar{p})^\top \bar{m})$ (cell-type composition)
+-   $A = \operatorname{Var}_\omega(\bar{p}^\top (m_d - \bar{m}))$ (cell-intrinsic expression)
+-   $I = \sum_d \omega_d (m_d - \bar{m})^\top S_p (m_d - \bar{m})$ (independent composition–expression interaction)
+-   $V_\times = C + A + I$ (variance expected under independent abundance and expression)
+-   $\Delta = V_{\text{obs}} - V_\times$ (signed donor-level abundance–expression coupling)
 
 ## 2. Finite-cell & multinomial fraction noise corrections
 
-Define $K(X) = \sum_d (\omega_d - \omega_d^2) X_d$,
+Plug-in cell-type proportions and means carry finite-cell sampling noise that inflates raw
+variance estimates. Define $K(X) = \sum_d (\omega_d - \omega_d^2) X_d$,
 $S_p = \sum_d \omega_d (p_d - \bar{p})(p_d - \bar{p})^\top$, $v_d = \hat{m}_d - \bar{m}$, and
-$S_m = \sum_d \omega_d v_d v_d^\top$. With diagonal per-sample-identity mean sampling variance
-$T_d = s_d^2 / n_d$, unbiased multinomial fraction covariance
+$S_m = \sum_d \omega_d v_d v_d^\top$. Given the diagonal sampling-variance matrix of cell-type
+means within sample $d$, $T_d = s_d^2 / n_d$, the unbiased multinomial proportion covariance
 $\Sigma_d = (\operatorname{diag}\hat{p}_d - \hat{p}_d \hat{p}_d^\top) / (n_d - 1)$, and
-$\operatorname{Cov}\bar{p} = \sum_d \omega_d^2 \Sigma_d$:
+$\operatorname{Cov}\bar{p} = \sum_d \omega_d^2 \Sigma_d$, the expected noise contributions are:
 
 ```{math}
 :nowrap: true
@@ -52,57 +57,65 @@ $\operatorname{Cov}\bar{p} = \sum_d \omega_d^2 \Sigma_d$:
 \end{align}
 ```
 
-Under complete-case estimation (`posterior=False`, $\text{sgn} = -1$), all terms subtract their
-expected plug-in bias while preserving raw plug-in estimates in `*_raw`. Under Empirical-Bayes
-shrinkage (`posterior=True`, $\text{sgn} = +1$), the exact Bayesian posterior expectation
+Under complete-case estimation (`posterior=False`, $\text{sgn} = -1$), `braidlet` subtracts
+these expected plug-in bias terms while retaining raw plug-in estimates in `*_raw`. Under
+empirical Bayes shrinkage (`posterior=True`, $\text{sgn} = +1$), the exact Bayesian posterior
+expectation
 $\mathbb{E}[V(\pi, \mu) \mid \text{data}] = V_{\text{raw}}(\hat{p}_{\text{EB}}, \hat{m}_{\text{EB}}) + B_{\text{post}}$
-**adds** the posterior variance terms (with $+\operatorname{tr}(\Sigma T)$ cross-terms),
-ensuring unbiasedness under the prior and PSD non-negativity even at heavy shrinkage
-($\gamma < 0.5$).
+**adds** the posterior variance terms (using $+\operatorname{tr}(\Sigma T)$ cross-terms),
+preserving unbiasedness under the prior and positive semidefinite non-negativity even under
+strong shrinkage ($\gamma < 0.5$).
 
 ## 3. All-component jackknife & subject-clustered permutation test
 
-{meth}`~braidlet.Braidlet.variance` computes exact leave-one-donor-out (or delete-$d$ for $U > 100$)
-estimates for `(observed, composition, activity, interaction, delta)` refitting within-stratum
-TLN and Tree-BP posteriors inside every fold, shifting $m \leftarrow m - m_{0,0}$ prior to
-quadratic products for numerical stability, and uses Student $t_{U-1, 0.975}$ critical values
-for all component and share 95% CIs.
+{meth}`~braidlet.Braidlet.variance` computes exact leave-one-donor-out (or delete-$d$ for
+$U > 100$) jackknife estimates for the output components
+`(observed, composition, activity, interaction, delta)`. Inside every fold, it refits within-stratum tree-structured
+logistic-normal (TLN) and three-level Gaussian expression mixed model (Tree-BP) posteriors,
+shifts $m \leftarrow m - m_{0,0}$ before forming quadratic products for numerical stability,
+and uses Student's $t_{U-1, 0.975}$ critical values to construct 95% confidence intervals (CIs)
+for all components and variance shares.
 
-The built-in batch/subject-blocked permutation test inside {meth}`~braidlet.Braidlet.variance`
-permutes $(\hat\pi_s, \hat V_{\pi,s})$ against $(\hat\mu_s, \hat V_{\mu,s})$ within
-`batch_key` blocks (or whole subjects stratified by `(batch, visit_count)` under repeated
-measures) and tests $|\Delta - \bar{\Delta}_{\text{perm}}|$ against the exact finite-$U$
-expectation $-I/(U - 1)$ (returning `NaN` when zero exchangeable blocks exist).
+To test donor-level abundance–expression coupling ($\Delta$), the built-in batch- and
+subject-blocked permutation test inside {meth}`~braidlet.Braidlet.variance` permutes
+composition posteriors $(\hat\pi_s, \hat V_{\pi,s})$ against expression posteriors
+$(\hat\mu_s, \hat V_{\mu,s})$ within `batch_key` blocks (or permutes whole subjects stratified
+by `(batch, visit_count)` in repeated-measures designs). It evaluates
+$|\Delta - \bar{\Delta}_{\text{perm}}|$ against the exact finite-$U$ expectation $-I/(U - 1)$
+and returns `NaN` when zero exchangeable blocks exist.
 
 ## 4. DerSimonian–Laird WLS, 1-RE Woodbury GLS & wild-cluster bootstrap
 
 - **Leak-free DerSimonian–Laird WLS** ({cite:p}`DerSimonian1986`): Estimates biological
   variance $\hat{\tau}_k^2 = \max(0, \text{MSE}_Z - \bar{v})$ strictly from null-model
-  residuals $Z$ (excluding the exposure, and using within-subject residuals under LMM) so
-  precision weights $w_{dk} = 1 / (\hat{\tau}_k^2 + v_{dk})$ never peek at exposure and remain
-  invariant across resamples.
-- **Repeated measures / longitudinal (`(1|donor)` GLS + Satterthwaite df)**
+  residuals $Z$ (excluding the exposure, and using within-subject residuals in linear mixed
+  models). Precision weights $w_{dk} = 1 / (\hat{\tau}_k^2 + v_{dk})$ therefore do not use
+  exposure information and remain invariant across resamples.
+- **Repeated measures / longitudinal (`(1|donor)` GLS + Satterthwaite degrees of freedom)**
   ({cite:p}`Swamy1972`): Fits $y = X\beta + b_u + \varepsilon$ via weighted Swamy–Arora
-  variance components $(\hat{\sigma}_e^2, \hat{\sigma}_b^2)$ and orthogonal Woodbury precision
-  $A = A_w + A_b$ with symmetric diagonal equilibration, computing closed-form Satterthwaite
-  effective degrees of freedom
+  variance components $(\hat{\sigma}_e^2, \hat{\sigma}_b^2)$ and an orthogonal Woodbury
+  precision matrix $A = A_w + A_b$ stabilized by symmetric diagonal equilibration, yielding
+  closed-form Satterthwaite effective degrees of freedom
   $\nu_{\text{eff}} = (v_w + v_b)^2 / (v_w^2/\nu_w + v_b^2/\nu_b)$ from
-  $v_w = c^\top A_w c$, $v_b = c^\top A_b c$ ($c = A^{-1} e_1$).
-- **Single-GEMM Rademacher / Webb-6 wild-cluster bootstrap** ({cite:p}`Webb2023`): Multiplies
+  $v_w = c^\top A_w c$ and $v_b = c^\top A_b c$ ($c = A^{-1} e_1$).
+- **Batched Rademacher / Webb-6 wild-cluster bootstrap** ({cite:p}`Webb2023`): Multiplies
   null residuals by one independent subject weight $\xi_u$ (Rademacher $\{-1, +1\}$ for
   $U \ge 12$, Webb 6-point for $U < 12$) and applies the exact linear GLS operator in a single
   batched matrix product:
-  - `total` tested under the joint null ($H_{0,p} \cap H_{0,m}$);
-  - `composition` and `indirect_ref` tested under the marginal null $H_{0,p}$ paired with
-    full-model activity draws;
-  - `activity` and `direct_ref` tested under the marginal null $H_{0,m}$ paired with full-model
-    composition draws;
-  - `interaction_shift` tested under centred full-model draws.
+  - `total` is tested under the joint null ($H_{0,p} \cap H_{0,m}$);
+  - `composition` and `indirect_ref` are tested under the marginal composition null $H_{0,p}$
+    paired with full-model cell-intrinsic expression draws;
+  - `activity` and `direct_ref` are tested under the marginal expression null $H_{0,m}$ paired
+    with full-model composition draws;
+  - `interaction_shift` is tested under centered full-model draws.
 
 ### Zero-fill-free Kitagawa–Oaxaca & Shapley splits
 
-Over estimable identities $\mathcal{E}_j$ with non-negatively clipped, renormalised proportions
-$q_{gk}$ ({cite:p}`Kitagawa1955,Oaxaca1973`):
+Over estimable cell types $\mathcal{E}_j$ with non-negatively clipped, renormalized proportions
+$q_{gk}$ ({cite:p}`Kitagawa1955,Oaxaca1973`), contrast shifts decompose into cell-type
+composition (`composition`), cell-intrinsic expression (`activity`), reference-weighted direct
+and indirect components, interaction, and donor-level abundance–expression coupling
+(`pairing_cov_shift`):
 
 ```{math}
 :nowrap: true
@@ -118,18 +131,20 @@ $q_{gk}$ ({cite:p}`Kitagawa1955,Oaxaca1973`):
 \end{align}
 ```
 
-For continuous exposures $z$, the exact quotient/product-rule derivative at $\bar{z}$ with
+For continuous exposures $z$, applying the exact quotient and product rules at $\bar{z}$ with
 $\beta_{q,k} = (\beta_{p,k} - q_k \sum_{\ell \in \mathcal{E}_j} \beta_{p,\ell}) / s_0$ gives
 $\partial \bar{Y}_j / \partial z = \sum_{k \in \mathcal{E}_j} (\beta_{q,k} \bar{m}_{kj} + q_k \beta_{m,kj})$
-identically without zero-filling.
+identically without zero-filling absent cell types.
 
-## 5. Exact bottom-up branch telescoping (`m.telescoping()`)
+## 5. Exact bottom-up hierarchical lineage decomposition (`m.telescoping()`)
 
-For any interior parent node $P$ resolved to frontier children $c \in \text{ch}(P)$ with
-conditional proportions $p_{c \mid P, g} = q_{g, c} / q_{g, P}$ ($\sum_c p_{c \mid P, g} = 1$)
-and child means $m_{g, c}$, the parent's conditional mean is
+For any interior parent lineage $P$ resolved to child subtypes $c \in \text{ch}(P)$ on the
+adaptive frontier with conditional proportions $p_{c \mid P, g} = q_{g, c} / q_{g, P}$
+($\sum_c p_{c \mid P, g} = 1$) and child means $m_{g, c}$, the parent's conditional mean is
 $\mu_{g, P} = \sum_{c \in \text{ch}(P)} p_{c \mid P, g} m_{g, c}$. Under a binary contrast
-($g \in \{0, 1\}$), exact midpoint telescoping decomposes the parent shift identically:
+($g \in \{0, 1\}$), exact midpoint decomposition partitions the parent-level shift identically
+into within-subtype expression change ($\Delta \mu_P^{\text{intrinsic}}$) and fine-subtype
+compositional shift ($\Delta \mu_P^{\text{comp}}$):
 
 ```{math}
 :nowrap: true
@@ -137,8 +152,8 @@ $\mu_{g, P} = \sum_{c \in \text{ch}(P)} p_{c \mid P, g} m_{g, c}$. Under a binar
 \begin{align}
   \Delta \mu_P
   &= \mu_{1, P} - \mu_{0, P}
-   = \underbrace{\sum_{c \in \text{ch}(P)} \bar{p}_{c \mid P} (m_{1, c} - m_{0, c})}_{\Delta \mu_P^{\text{intrinsic}}\;\text{(child activation)}}
-   + \underbrace{\sum_{c \in \text{ch}(P)} (p_{c \mid P, 1} - p_{c \mid P, 0}) \bar{m}_c}_{\Delta \mu_P^{\text{turnover}}\;\text{(sub-lineage turnover)}},
+   = \underbrace{\sum_{c \in \text{ch}(P)} \bar{p}_{c \mid P} (m_{1, c} - m_{0, c})}_{\Delta \mu_P^{\text{intrinsic}}\;\text{(within-subtype expression change)}}
+   + \underbrace{\sum_{c \in \text{ch}(P)} (p_{c \mid P, 1} - p_{c \mid P, 0}) \bar{m}_c}_{\Delta \mu_P^{\text{comp}}\;\text{(fine-subtype compositional shift)}},
 \end{align}
 ```
 
@@ -159,23 +174,27 @@ $\mu_P(x) = \sum_c p_{c \mid P}(x) m_c(x)$ yields the exact scale-invariant quot
 \end{align}
 ```
 
-Recursing bottom-up from the adaptive frontier $\mathcal{F}$ ensures exact cascading closure
-($< 10^{-15}$) across arbitrary 3+ tier ontologies, while comparing the telescoped shift against
-the direct parent-level GLS fit isolates `parent_pairing_gap`.
+Recursing bottom-up from the adaptive frontier $\mathcal{F}$ guarantees exact cascading closure
+($< 10^{-15}$) across ontologies with three or more tiers. Comparing the bottom-up decomposed
+shift against a direct parent-level GLS fit isolates donor-level abundance–expression coupling
+within the parent lineage (`parent_pairing_gap`).
 
 ## 6. Non-destructive 4-mode chunked annotation audit (`m.annotation_audit()`)
 
 Hard discrete partitions can blur continuous differentiation trajectories or low-confidence
-boundaries between sibling subtypes. Without perturbing the hard-tree Tree-BHDM point estimates,
-`braidlet` streams cell-level uncertainty inputs in `16k`-row chunks (`0.2 MiB` RSS delta at
-`1.25M` cells) across four modes:
+boundaries between sibling subtypes. Without altering the hard-label cell-level hierarchical
+mixed model point estimates, `braidlet` streams cell-level uncertainty inputs in `16k`-row
+chunks (`0.2 MiB` RSS increase at `1.25M` cells) across four modes:
 
-1. **Mode A (`probs_obsm`)**: Soft leaf posteriors $P_{i\ell}$ compute exact Shannon entropy,
-   soft-vs-hard mass distortion, and donor-level soft vs hard contrast ratios.
-2. **Mode B (`conf_obs`)**: Scalar per-cell mapping confidence summarizes low-confidence mass
-   per leaf and parent branch.
-3. **Mode C (`tier_probs_obsm`)**: Multi-tier soft posteriors check marginal coherence
-   $\|P^{(t)} - A_{t \leftarrow t+1} P^{(t+1)}\|_1$ across consecutive present ontology tiers.
-4. **Mode D (`connectivities_obsp`)**: Zero-diagonal kNN graph weights quantify cross-sibling
-   boundary edge rates (`sibling_boundary_rate`) and exposure-differential bleed, attaching
-   non-destructive `telescoping_qc_status` flags via `annotate_telescoping_qc()`.
+1. **Mode A (`probs_obsm`)**: Uses soft leaf assignment probabilities $P_{i\ell}$ to compute
+   exact Shannon entropy, soft-versus-hard mass distortion, and donor-level soft-versus-hard
+   contrast ratios.
+2. **Mode B (`conf_obs`)**: Uses scalar per-cell mapping confidence scores to summarize
+   low-confidence cell mass for each leaf subtype and parent branch.
+3. **Mode C (`tier_probs_obsm`)**: Uses multi-tier soft assignment probabilities to evaluate
+   marginal coherence $\|P^{(t)} - A_{t \leftarrow t+1} P^{(t+1)}\|_1$ across consecutive
+   observed ontology tiers.
+4. **Mode D (`connectivities_obsp`)**: Uses zero-diagonal $k$-nearest-neighbor (kNN) graph
+   weights to quantify cross-sibling boundary edge rates (`sibling_boundary_rate`) and
+   exposure-associated boundary bleed, attaching non-destructive `telescoping_qc_status` flags
+   via `annotate_telescoping_qc()`.

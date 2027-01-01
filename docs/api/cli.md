@@ -1,13 +1,13 @@
 # Command-Line Interface (CLI)
 
-Installing `braidlet` exposes the `braidlet` console script with two lazy-loaded subcommands
-(`fit` and `demo`). `braidlet --help` starts immediately without importing `numpy`, `anndata`,
-or `matplotlib`.
+Installing `braidlet` provides the `braidlet` command-line executable with two lazy-loaded
+subcommands (`fit` and `demo`). Running `braidlet --help` starts immediately without importing
+`numpy`, `anndata`, or `matplotlib`.
 
 ## `braidlet demo`
 
-Run a built-in synthetic single-cell cohort (including the 2-tier `hierarchical` scenario) with
-optional headless PDF/PNG plots:
+Simulate and analyze a built-in synthetic single-cell cohort (including the two-tier
+`hierarchical` scenario) and optionally export headless PDF and PNG figures:
 
 ```bash
 braidlet demo \
@@ -22,9 +22,10 @@ Available `--scenario` choices: `composition_only`, `activity_only`, `amplify`, 
 
 ## `braidlet fit`
 
-Stream an `.h5ad` file directly in `backed="r"` mode, fit the unified v1.0 Tree-BHDM model,
-save immutable offline sufficient statistics (`manifest.json` + CSV/NPZ tables), and optionally
-run variance partitioning, exposure contrasts, telescoping, and headless figures:
+Stream an `.h5ad` file directly in read-only backed mode (`backed="r"`), fit the unified v1.0
+cell-level hierarchical mixed model, save immutable offline sufficient statistics
+(`manifest.json` and CSV/NPZ tables), and optionally run variance partitioning, exposure
+contrasts, hierarchical lineage decomposition, and headless figure generation:
 
 ```bash
 braidlet fit counts.h5ad \
@@ -47,27 +48,27 @@ braidlet fit counts.h5ad \
    * - Option
      - Description
    * - ``--donor COL`` (required)
-     - Biological donor/subject ID column in ``adata.obs``.
+     - Donor or subject identifier column in ``adata.obs``.
    * - ``--identity-key COL [COL ...]`` (required)
-     - One or more coarse-to-fine cell-type columns in ``adata.obs``.
+     - One or more cell-type annotation columns in ``adata.obs``, ordered from coarse to fine.
    * - ``--identity-tree FILE``
-     - Optional JSON mapping ``{child: parent}`` for single-column ontologies.
+     - Optional JSON file mapping ``{child: parent}`` relationships for single-column cell-type ontologies.
    * - ``--sample-key COL``
-     - Capture/visit sample ID for longitudinal ``(1|donor)`` repeated-measures fits.
+     - Sample or visit identifier column for longitudinal repeated-measures models with a ``(1|donor)`` random intercept.
    * - ``--batch-key COL`` / ``--batch-mode adjust|unadjusted``
-     - Batch/pool column and Law-of-Total-Variance REML/fixed batch adjustment (default ``adjust``).
+     - Technical batch or pool column and restricted maximum likelihood (REML) random-effects or fixed-effects batch adjustment under the law of total variance (default ``adjust``).
    * - ``--by COL``
-     - Categorical stratum column for independent within-stratum variance partitioning.
+     - Categorical stratification column for independent within-stratum variance partitioning.
    * - ``--exposure COL`` / ``--ref VAL`` / ``--contrast-groups REF ALT``
-     - Binary or continuous exposure for zero-leakage contrasts and bottom-up telescoping.
+     - Binary or continuous exposure specification for zero-leakage contrasts and bottom-up hierarchical lineage decomposition.
    * - ``--covariates COL [...]``
-     - Nuisance covariate columns adjusted in both TLN composition and univariate WLS/GLS activity.
+     - Nuisance covariate columns adjusted in both the tree-structured logistic-normal composition model and the univariate weighted or generalized least-squares cell-intrinsic expression model.
    * - ``--gene-sets GMT`` / ``--scores-obsm KEY`` / ``--scores-obs COL [...]`` / ``--genes G [...]`` / ``--programmes auto|K``
-     - Feature source (curated GMT gene sets, pre-computed scores, individual genes, or Stage-1 OOF discovery).
+     - Feature source: curated Gene Matrix Transposed (GMT) gene sets, precomputed cell scores, individual genes, or Stage-1 out-of-fold donor gene-program discovery.
    * - ``--on-collision error|disambiguate``
-     - Strict tree validation (default ``error``) or ``parent::child`` qualification for DAG labels.
+     - Strict tree validation (default ``error``) or automatic ``parent::child`` qualification for shared labels in directed acyclic graph (DAG) ontologies.
    * - ``--size-factors scran|library`` / ``--layer`` / ``--use-raw`` / ``--normalized``
-     - Matrix source and per-cell normalisation mode.
+     - Expression matrix source and per-cell normalization mode.
    * - ``--n-permutations P`` / ``--plots`` / ``--seed S`` / ``--threads N``
-     - Permutation count, headless Okabe-Ito plots, RNG seed, and BLAS/OMP thread cap (default ``1``).
+     - Permutation count, headless Okabe–Ito figures, random-number generator seed, and BLAS/OpenMP thread limit (default ``1``).
 ```

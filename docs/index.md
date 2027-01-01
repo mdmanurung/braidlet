@@ -1,23 +1,26 @@
 # Documentation
 
-`braidlet` v1.0 is a cell-level **Tree-Structured Bilinear Hierarchical Mixed Model (Tree-BHDM)**
-for single-cell RNA-seq cohorts. It streams raw `AnnData` (in-RAM or `backed="r"` HDF5) directly
-without upstream pseudobulking, then produces unified multi-tier variance partitioning,
-zero-leakage contrasts with `P::other` residual pooling, exact bottom-up branch telescoping,
-chunked annotation QC audits, and ecosystem DE/DA/Milo bridges from one `Braidlet` object.
+`braidlet` v1.0 implements a **cell-level hierarchical mixed model** for single-cell RNA-seq
+cohorts. It streams raw `AnnData` objects directly (in memory or from disk-backed `backed="r"`
+HDF5 files) without prior pseudobulk aggregation. From a single `Braidlet` object, it computes
+multi-tier donor variance partitioning, leakage-free exposure contrasts using a residual lineage
+category (`P::other`), exact bottom-up hierarchical lineage decomposition, chunked annotation
+quality-control audits, and bridges to external differential expression (DE), differential
+abundance (DA), and neighborhood-level (Milo) tools.
 
-`braidlet` exposes exactly **6 top-level symbols** (`fit`, `Braidlet`, `DonorProgrammes`,
-`simulate`, `pl`, `tl`) built purely on NumPy, SciPy, pandas, and AnnData:
+`braidlet` exposes **6 top-level symbols** (`fit`, `Braidlet`, `DonorProgrammes`, `simulate`,
+`pl`, `tl`) built solely on NumPy, SciPy, pandas, and AnnData:
 
-- **One fit (`bl.fit`)**: Streams raw counts (or pre-computed scores) once into immutable
-  sufficient statistics and detaches `adata`.
-- **One model (`Braidlet`)**: `.variance(tier="all")`, `.contrast(exposure)`,
+- **One fit (`bl.fit`)**: Streams raw counts (or pre-computed scores) in a single pass into
+  immutable sufficient statistics and immediately detaches `adata`.
+- **One model (`Braidlet`)**: Provides `.variance(tier="all")`, `.contrast(exposure)`,
   `.telescoping()`, `.celltypes()`, `.donors()`, `.annotation_audit(adata)`, `.bridge(...)`,
   and offline `.save()` / `.load()`.
-- **Plotting & low-level tools**: `bl.pl` (6 headless Okabe-Ito plots) and `bl.tl`
-  (streaming, `CellTypeTree`, Stage-1 `discover_programmes`, and external DE/DA/Milo adapters).
+- **Plotting and low-level tools**: `bl.pl` (6 headless, colorblind-safe Okabe–Ito plots) and
+  `bl.tl` (chunked streaming, `CellTypeTree`, upstream `discover_programmes`, and external DE,
+  DA, and Milo adapters).
 
-If you find `braidlet` useful in your research, please cite the `braidlet` repository and the
+If you use `braidlet` in your research, please cite the `braidlet` repository and the
 statistical foundations documented in {doc}`user_guide/index` and {doc}`references`.
 
 ::::{grid} 1 2 3 3
@@ -27,15 +30,16 @@ statistical foundations documented in {doc}`user_guide/index` and {doc}`referenc
 :link: installation
 :link-type: doc
 
-Install `braidlet` v1.0 and optional plotting or documentation extras.
+Install `braidlet` v1.0 and optional plotting or documentation dependencies.
 :::
 
 :::{grid-item-card} User guide {octicon}`info;1em;`
 :link: user_guide/index
 :link-type: doc
 
-Mathematical specifications and annotated graphical-model schematics for Tree-BHDM,
-adaptive frontier contrasts, telescoping, and chunked annotation audits.
+Mathematical specifications and graphical-model schematics for the cell-level hierarchical
+mixed model, adaptive-frontier contrasts, hierarchical lineage decomposition, and chunked
+annotation audits.
 :::
 
 :::{grid-item-card} API reference {octicon}`book;1em;`
@@ -50,16 +54,18 @@ Complete signatures and docstrings for the 6 top-level exports, `Braidlet` metho
 :link: tutorials/index
 :link-type: doc
 
-Live-executed walkthroughs covering hierarchical multi-tier variance, telescoping,
-longitudinal contrasts, chunked annotation audits, offline `.save()`/`.load()`, and bridges.
+Executed walkthroughs covering multi-tier variance partitioning, hierarchical lineage
+decomposition, longitudinal contrasts, chunked annotation audits, offline `.save()`/`.load()`,
+and external tool bridges.
 :::
 
 :::{grid-item-card} FAQ {octicon}`question;1em;`
 :link: faq
 :link-type: doc
 
-Answers on messy multi-tier ontologies, `batch_mode="adjust"`, `P::other`, raw UMI counts,
-and scaling to `1.25M` cells in `2.72 GiB` curated-stream RAM (`19.8×` less than v0.9.0).
+Answers on irregular multi-tier cell ontologies, `batch_mode="adjust"`, the residual lineage
+category (`P::other`), raw UMI counts, and scaling to `1.25M` cells in `2.72 GiB` RAM during
+curated gene-set streaming (`19.8×` less than v0.9.0).
 :::
 
 :::{grid-item-card} GitHub {octicon}`mark-github;1em;`

@@ -1,17 +1,19 @@
 # User guide
 
-`braidlet` v1.0 unifies single-cell donor variance partitioning, multi-tier contrasts,
-parent-to-child shift telescoping, and annotation QC around one identifiable cell-level
-**Tree-Structured Bilinear Hierarchical Mixed Model (Tree-BHDM)**.
+`braidlet` v1.0 unifies single-cell donor variance partitioning, multi-tier exposure contrasts,
+hierarchical lineage decomposition, and annotation quality control within one identifiable
+**cell-level hierarchical mixed model**.
 
 :::{figure} /_static/tasks.png
 :align: center
-:alt: Unified braidlet v1.0 Tree-BHDM architecture overview
+:alt: Unified braidlet v1.0 cell-level hierarchical mixed model architecture overview
 :class: img-fluid
 
-Architecture of `braidlet` v1.0: single-pass extract-and-detach streaming (Level 1),
-Tree-Logistic-Normal composition plus Global/Branch/Leaf Tree-BP activity (Level 2), and one
-`Braidlet` object exposing multi-tier variance, contrasts, telescoping, audits, and bridges.
+Architecture of `braidlet` v1.0: single-pass streaming with immediate input detachment (Level 1),
+a tree-structured logistic-normal model for cell-type composition and a three-level (global,
+branch, and leaf) Gaussian mixed model for cell-intrinsic expression (Level 2), and one
+`Braidlet` object exposing multi-tier variance partitioning, exposure contrasts, hierarchical
+lineage decomposition, annotation audits, and external tool bridges.
 :::
 
 ## Core model & workflows
@@ -25,13 +27,13 @@ Tree-Logistic-Normal composition plus Global/Branch/Leaf Tree-BP activity (Level
      - Scope
      - References
    * - :doc:`/user_guide/models/tree_bhdm`
-     - Single-pass extract-and-detach streaming, exogenous Level-1 variance, node-wise Tree-Logistic-Normal (TLN), Global + Branch + Leaf Tree-BP, Law-of-Total-Variance ``batch_mode="adjust"``, exact tier-invariant :math:`V_{\text{obs}} = C + A + I + \Delta`
+     - Single-pass streaming with immediate file detachment, exogenous sampling variance free of cell-level mean–variance confounding, node-wise tree-structured logistic-normal composition, three-level (global, branch, and leaf) Gaussian expression mixed model, law-of-total-variance batch adjustment (``batch_mode="adjust"``), and exact tier-invariant total variance :math:`V_{\text{obs}} = C + A + I + \Delta`
      - :cite:p:`Lun2016,Stephenson2021,Yazar2022`
    * - :doc:`/user_guide/models/contrasts_telescoping`
-     - Adaptive frontier :math:`\mathcal{F}` with ``P::other`` residual pooling (100% tissue mass conservation), strictly univariate zero-leakage activity GLS, Louis observed-information EM wild-cluster bootstrap, bottom-up cascading telescoping
+     - Adaptive resolution frontier :math:`\mathcal{F}` with residual lineage category (``P::other``) pooling (100% cell retention), strictly univariate leakage-free generalized least squares for cell-intrinsic expression, Louis observed-information EM wild-cluster bootstrap, and exact bottom-up hierarchical lineage decomposition
      - :cite:p:`Kitagawa1955,Oaxaca1973,DerSimonian1986,Webb2023`
    * - :doc:`/user_guide/models/audit_and_bridges`
-     - 16k-row chunked 4-mode ``annotation_audit()`` (ESCHR top-2 margin, D-tier chain-rule entropy, active-edge bleed bounds, within-leaf margin gradient, advisory :math:`\mathcal{F}_{\text{qc}}`) and unified external DE/DA/Milo/miloDE/LEMUR ``bridge()``
+     - 16k-row chunked 4-mode ``annotation_audit()`` (ESCHR top-2 confidence margin, :math:`D`-tier chain-rule entropy, active-edge cross-label spillover bounds, within-leaf margin gradient, and advisory frontier :math:`\mathcal{F}_{\text{qc}}`) and unified external differential expression, differential abundance, Milo, miloDE, and LEMUR ``bridge()`` adapters
      - :cite:p:`Love2014,Hoffman2021,Dann2022,AhlmannEltze2025`
 ```
 
@@ -49,18 +51,19 @@ Tree-Logistic-Normal composition plus Global/Branch/Leaf Tree-BP activity (Level
 
 :::{tab-item} Braidlet
 
-The primary model container returned by {func}`~braidlet.fit`, {meth}`~braidlet.Braidlet.from_h5ad`,
-{meth}`~braidlet.Braidlet.from_scores`, or {meth}`~braidlet.Braidlet.load`. Holds only immutable
-leaf sufficient statistics and ontology metadata (never pins `AnnData` or HDF5 handles in RAM)
-and exposes `.variance()`, `.contrast()`, `.telescoping()`, `.celltypes()`, `.donors()`,
-`.annotation_audit()`, `.bridge()`, `.summary()`, and `.save()`.
+Primary model container returned by {func}`~braidlet.fit`, {meth}`~braidlet.Braidlet.from_h5ad`,
+{meth}`~braidlet.Braidlet.from_scores`, or {meth}`~braidlet.Braidlet.load`. It stores only
+immutable leaf-level sufficient statistics and ontology metadata—never retaining `AnnData`
+objects or open HDF5 handles in memory—and exposes `.variance()`, `.contrast()`,
+`.telescoping()`, `.celltypes()`, `.donors()`, `.annotation_audit()`, `.bridge()`,
+`.summary()`, and `.save()`.
 :::
 
 :::{tab-item} DonorProgrammes
 
-Stage-1 upstream varimax-rotated donor gene programmes discovered strictly prior to hierarchical
-decomposition (preventing $GL(R)$ rotational non-identifiability and contrast leakage). Persisted
-via `.save("programmes.npz")` and applied out-of-sample with `.score(...)`.
+Upstream varimax-rotated donor gene programmes learned prior to hierarchical modeling, preventing
+$GL(R)$ rotational non-identifiability and contrast leakage. Saved via `.save("programmes.npz")`
+and projected onto external cohorts with `.score(...)`.
 :::
 ::::
 
@@ -68,20 +71,23 @@ via `.save("programmes.npz")` and applied out-of-sample with `.score(...)`.
 
 :::{tab-item} TreeContrastResult
 
-Returned by {meth}`~braidlet.Braidlet.contrast`. Contains `donor_split` (Shapley & Kitagawa–Oaxaca
-3-way splits with Louis EM wild-cluster p-values), `celltypes` (node-level CLR abundance and
-univariate WLS/GLS activity shifts across frontier $\mathcal{F}$ and ancestors), `telescoping`
-(bottom-up parent-to-child turnover vs intrinsic shifts), `frontier_nodes`, `rolled_up_map`, and
-`diagnostics`.
+Result container returned by {meth}`~braidlet.Braidlet.contrast`. It holds `donor_split`
+(Shapley and Kitagawa–Oaxaca 3-way decompositions with Louis EM wild-cluster *P* values),
+`celltypes` (node-level centered log-ratio abundance shifts and univariate weighted or
+generalized least-squares cell-intrinsic expression shifts across frontier $\mathcal{F}$ and its
+ancestors), `telescoping` (bottom-up hierarchical lineage decomposition separating fine-subtype
+compositional shifts from within-subtype expression shifts), `frontier_nodes`, `rolled_up_map`,
+and `diagnostics`.
 :::
 
 :::{tab-item} AnnotationAuditResult
 
-Returned by {meth}`~braidlet.Braidlet.annotation_audit`. Provides `nodes` (exposure and batch
-confidence/margin drift), `edges` (active-edge directed bleed and analytical worst-case leakage
-bounds), `tiers` ($D$-tier chain-rule entropy), `margin_gradients` (threshold-free within-leaf
-slope against activity), and `recommended_frontier` ($\mathcal{F}_{\text{qc}}$). Never modifies
-hard-tree estimators.
+Result container returned by {meth}`~braidlet.Braidlet.annotation_audit`. It provides `nodes`
+(exposure- and batch-associated shifts in annotation confidence and margin), `edges` (directed
+cross-label spillover across active lineage boundaries and analytical worst-case leakage bounds),
+`tiers` ($D$-tier chain-rule entropy), `margin_gradients` (threshold-free within-leaf slopes
+against cell-intrinsic expression), and `recommended_frontier` ($\mathcal{F}_{\text{qc}}$). It
+is strictly diagnostic and never alters primary fixed-hierarchy estimates.
 :::
 ::::
 

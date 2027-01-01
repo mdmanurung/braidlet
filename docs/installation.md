@@ -2,9 +2,10 @@
 
 ## Quick install
 
-`braidlet` requires Python ≥ 3.10 (tested on 3.10–3.14) and depends only on `numpy`, `scipy`, `pandas`, and
-`anndata` (no PyTorch, JAX, or GPU required). We recommend installing into a virtual environment
-to avoid conflicts with other single-cell packages.
+`braidlet` requires Python ≥ 3.10 (tested on Python 3.10–3.14) and depends solely on `numpy`,
+`scipy`, `pandas`, and `anndata` (no PyTorch, JAX, or GPU required). We recommend installing
+into a dedicated virtual environment to avoid dependency conflicts with other single-cell
+packages.
 
 Install directly from GitHub:
 
@@ -20,15 +21,14 @@ cd braidlet
 pip install -e ".[plot]"
 ```
 
-Don't know how to set up a virtual environment? Check out the [prerequisites](#prerequisites)
-section below.
+If you need to create a virtual environment, see the [prerequisites](#prerequisites) section
+below.
 
 ## Prerequisites
 
 ### Virtual environment
 
-A virtual environment can be created with either `uv` or `conda`. We currently support
-Python 3.10 – 3.14.
+Create a virtual environment with either `uv` or `conda` (Python 3.10–3.14 is supported).
 
 For `venv`, we recommend [uv](https://github.com/astral-sh/uv):
 
@@ -48,15 +48,16 @@ conda activate braidlet-env
 
 ### Core vs plotting dependencies
 
-The core `braidlet` package intentionally excludes `matplotlib` so headless HPC pipelines,
-SLURM workers, and minimal containers stay lightweight. Importing `braidlet` does not eagerly
-import `numpy`, `anndata`, or `matplotlib` (lazy top-level exports via `__getattr__`).
+The core `braidlet` package excludes `matplotlib` so that headless high-performance computing
+(HPC) pipelines, SLURM workers, and minimal containers remain lightweight. Top-level symbols
+load lazily via `__getattr__`, so importing `braidlet` does not eagerly import `numpy`,
+`anndata`, or `matplotlib`.
 
 ## Optional dependencies
 
 `braidlet` provides three optional dependency groups via `pip`:
 
-To include headless PDF/PNG figure generation (`braidlet.pl` and CLI `--plots`):
+To enable headless PDF and PNG figure generation (`braidlet.pl` and CLI `--plots`):
 
 ```bash
 pip install -e ".[plot]"
@@ -77,7 +78,7 @@ sphinx-build -b html docs docs/_build/html
 
 ## Verify installation
 
-Confirm that the package, lazy imports, and CLI work cleanly:
+Verify that the package, lazy imports, and CLI work as expected:
 
 ```bash
 python -c "import braidlet as bl; print(bl.__version__)"
@@ -87,8 +88,9 @@ braidlet demo --scenario hierarchical --out /tmp/braidlet_smoke
 
 ## Large-cohort & HPC usage
 
-For cohorts exceeding ~200,000 cells, pass the `.h5ad` file path directly to `bl.fit("atlas.h5ad", ...)`
-or `braidlet fit atlas.h5ad ...`. `braidlet` opens the file in `backed="r"` mode automatically,
-streams raw cell counts in bounded `16,384`-cell chunks into immutable sufficient statistics, and
-closes the HDF5 handle immediately (extract-and-detach). On shared HPC clusters, align BLAS thread
-variables with your allocated cores (`--threads 1` or `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1`).
+For cohorts exceeding ~200,000 cells, pass the `.h5ad` file path directly to
+`bl.fit("atlas.h5ad", ...)` or `braidlet fit atlas.h5ad ...`. `braidlet` automatically opens
+the file in disk-backed (`backed="r"`) mode, streams raw cell counts in bounded `16,384`-cell
+chunks into immutable sufficient statistics, and closes the HDF5 handle immediately upon
+completion. On shared HPC clusters, align BLAS thread variables with your allocated CPU cores
+(`--threads 1` or `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1`).
